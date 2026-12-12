@@ -71,6 +71,7 @@
 //! | `#[modify_arg(method, at, index)]` | the argument, or all args of the call | the new argument | — |
 //! | `#[modify_constant(method, constant = int(20))]` | the constant, then the target's args | the new constant | `name(args)` when args are taken |
 //! | `#[overwrite]` / `#[overwrite(method)]` | the target's args (`this` required for instance methods) | the method's value | `name(args)ret`; name defaults to the handler's in lowerCamelCase |
+//! | `#[wrap_operation(method, at)]` | the operation's receiver and args (as for `#[redirect]`), then `Operation<R>` (or `&Operation<R>`) | `R`, what the operation returns | — |
 //!
 //! Common keys: `require`, `expect`, `allow`, `order`, `slice(from = .., to =
 //! ..)`, several `method = [..]`/`at = ..`. `at` values: `head`, `ctor_head`,
@@ -92,6 +93,7 @@
 mod callback;
 mod error;
 mod mixin;
+mod operation;
 mod types;
 
 #[doc(hidden)]
@@ -100,6 +102,7 @@ pub mod __private;
 pub use callback::{Boxable, CallbackInfo, CallbackInfoReturnable};
 pub use error::{Error, Result};
 pub use mixin::{Mixin, MixinBuilder, MixinHeader, Mixins, NativeFn};
+pub use operation::{IntoObject, Operands, Operation};
 pub use types::{FromJni, IntoJni, JavaClass, JavaType, RawRef};
 
 pub use patchit_macros::{mixin, mixin_impl};
@@ -112,7 +115,9 @@ pub use patchit_inject as inject;
 
 /// Everything a mixin usually needs.
 pub mod prelude {
-    pub use crate::{CallbackInfo, CallbackInfoReturnable, Global, java_class, mixin, mixin_impl};
+    pub use crate::{
+        CallbackInfo, CallbackInfoReturnable, Global, Operation, java_class, mixin, mixin_impl,
+    };
     pub use jni::Env;
     pub use jni::objects::{JClass, JObject, JString, JThrowable};
     pub use jni::sys::{jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jshort};
@@ -174,5 +179,6 @@ macro_rules! __java_ref_impls {
             }
         }
         $crate::__boxable_ref!($name);
+        $crate::__into_object_ref!($name);
     };
 }

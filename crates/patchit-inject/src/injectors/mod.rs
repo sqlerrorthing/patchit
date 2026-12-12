@@ -9,6 +9,7 @@
 //! | [`ModifyConstant`] | `@ModifyConstant` | `(T [this] [args...])T` |
 //! | [`ModifyArg`] | `@ModifyArg` | `(T)T`, or all call arguments `(A...)T` |
 //! | [`Overwrite`] | `@Overwrite` | `([this] args...)R` |
+//! | [`WrapOperation`] | MixinExtras `@WrapOperation` | the wrapped operation's operands, `Operation`, `[this]` last |
 //!
 //! `[this]` is the target instance (absent in static methods or when
 //! disabled), `[args...]` are the target method's parameters.
@@ -20,6 +21,7 @@ mod modify_return;
 mod modify_variable;
 mod overwrite;
 mod redirect;
+mod wrap_operation;
 
 pub use inject::Inject;
 pub use modify_arg::ModifyArg;
@@ -28,3 +30,4 @@ pub use modify_return::ModifyReturnValue;
 pub use modify_variable::{LocalAccess, LocalSelector, ModifyVariable};
 pub use overwrite::Overwrite;
 pub use redirect::Redirect;
+pub use wrap_operation::WrapOperation;

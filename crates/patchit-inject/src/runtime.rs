@@ -24,6 +24,11 @@
 //!     public Object getReturnValue();      // primitives are boxed
 //!     public void setReturnValue(Object v); // also cancels
 //! }
+//! public final class Operation {           // for WrapOperation
+//!     public static Operation of(MethodHandle original);
+//!     public Object call(Object[] operands) throws Throwable; // boxed; null for void
+//!     public MethodHandle getHandle();
+//! }
 //! ```
 
 use patchit_classfile::{AccessFlags as A, ClassBuilder, Hierarchy, java_version};
@@ -34,6 +39,8 @@ use crate::transformer::GeneratedClass;
 pub const CALLBACK_INFO: &str = "patchit/runtime/CallbackInfo";
 /// Internal name of `CallbackInfoReturnable`.
 pub const CALLBACK_INFO_RETURNABLE: &str = "patchit/runtime/CallbackInfoReturnable";
+/// Internal name of `Operation` (see [`WrapOperation`](crate::injectors::WrapOperation)).
+pub const OPERATION: &str = "patchit/runtime/Operation";
 
 const STRING: &str = "Ljava/lang/String;";
 const OBJECT: &str = "Ljava/lang/Object;";
@@ -43,6 +50,7 @@ pub fn class(name: &str) -> Option<GeneratedClass> {
     let bytes = match name {
         CALLBACK_INFO => callback_info(),
         CALLBACK_INFO_RETURNABLE => callback_info_returnable(),
+        OPERATION => operation(),
         _ => return None,
     };
     Some(GeneratedClass {
@@ -53,7 +61,7 @@ pub fn class(name: &str) -> Option<GeneratedClass> {
 
 /// All runtime classes, super classes first.
 pub fn all() -> Vec<GeneratedClass> {
-    [CALLBACK_INFO, CALLBACK_INFO_RETURNABLE]
+    [CALLBACK_INFO, CALLBACK_INFO_RETURNABLE, OPERATION]
         .into_iter()
         .filter_map(class)
         .collect()
@@ -149,6 +157,66 @@ fn callback_info_returnable() -> Vec<u8> {
         })
         .to_bytes(&Hierarchy::new())
         .expect("CallbackInfoReturnable is valid")
+}
+
+fn operation() -> Vec<u8> {
+    const MH: &str = "Ljava/lang/invoke/MethodHandle;";
+    let op = OPERATION;
+    ClassBuilder::new(op)
+        .version(java_version::V1_8)
+        .access(A::PUBLIC | A::FINAL | A::SUPER)
+        .field(A::PRIVATE | A::FINAL, "handle", MH)
+        .method(
+            A::PRIVATE,
+            "<init>",
+            "(Ljava/lang/invoke/MethodHandle;)V",
+            |c| {
+                c.aload(0)
+                    .invokespecial("java/lang/Object", "<init>", "()V")
+                    .aload(0)
+                    .aload(1)
+                    .putfield(op, "handle", MH)
+                    .return_();
+            },
+        )
+        .method(
+            A::PUBLIC | A::STATIC,
+            "of",
+            "(Ljava/lang/invoke/MethodHandle;)Lpatchit/runtime/Operation;",
+            |c| {
+                c.new_(op)
+                    .dup()
+                    .aload(0)
+                    .invokespecial(op, "<init>", "(Ljava/lang/invoke/MethodHandle;)V")
+                    .areturn();
+            },
+        )
+        .method(
+            A::PUBLIC,
+            "getHandle",
+            "()Ljava/lang/invoke/MethodHandle;",
+            |c| {
+                c.aload(0).getfield(op, "handle", MH).areturn();
+            },
+        )
+        .method(
+            A::PUBLIC | A::VARARGS,
+            "call",
+            "([Ljava/lang/Object;)Ljava/lang/Object;",
+            |c| {
+                c.aload(0)
+                    .getfield(op, "handle", MH)
+                    .aload(1)
+                    .invokevirtual(
+                        "java/lang/invoke/MethodHandle",
+                        "invokeWithArguments",
+                        "([Ljava/lang/Object;)Ljava/lang/Object;",
+                    )
+                    .areturn();
+            },
+        )
+        .to_bytes(&Hierarchy::new())
+        .expect("Operation is valid")
 }
 
 /// Boxing and unboxing of values of a field type, for passing them as

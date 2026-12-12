@@ -168,6 +168,17 @@ macro_rules! __boxable_ref {
     };
 }
 
+/// `void`: the operation's result (`null`) is dropped.
+impl<'local> Boxable<'local> for () {
+    fn box_value(self, _env: &mut Env<'local>) -> jni::errors::Result<JObject<'local>> {
+        Ok(JObject::null())
+    }
+
+    fn unbox(_env: &mut Env<'local>, _obj: JObject<'local>) -> jni::errors::Result<Self> {
+        Ok(())
+    }
+}
+
 impl<'local> Boxable<'local> for JObject<'local> {
     fn box_value(self, _env: &mut Env<'local>) -> jni::errors::Result<JObject<'local>> {
         Ok(self)
