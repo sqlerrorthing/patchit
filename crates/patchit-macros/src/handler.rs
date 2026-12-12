@@ -1,0 +1,738 @@
+//! `#[mixin_impl]`: handler methods -> trampolines + `impl Mixin`.
+
+use proc_macro2::{Span, TokenStream};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::visit_mut::VisitMut;
+use syn::{
+    Attribute, Expr, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Pat,
+    PathArguments, ReturnType, Token, Type, punctuated::Punctuated,
+};
+
+use crate::at::{self, AtExpr};
+use crate::{HArg, HValue, private};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Inject,
+    ModifyReturnValue,
+    Redirect,
+    ModifyArg,
+    ModifyConstant,
+    Overwrite,
+}
+
+impl Kind {
+    fn from_attr(a: &Attribute) -> Option<Kind> {
+        let id = a.path().get_ident()?.to_string();
+        Some(match id.as_str() {
+            "inject" => Kind::Inject,
+            "modify_return_value" => Kind::ModifyReturnValue,
+            "redirect" => Kind::Redirect,
+            "modify_arg" => Kind::ModifyArg,
+            "modify_constant" => Kind::ModifyConstant,
+            "overwrite" => Kind::Overwrite,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Inject => "inject",
+            Kind::ModifyReturnValue => "modify_return_value",
+            Kind::Redirect => "redirect",
+            Kind::ModifyArg => "modify_arg",
+            Kind::ModifyConstant => "modify_constant",
+            Kind::Overwrite => "overwrite",
+        }
+    }
+}
+
+/// The parsed handler attribute.
+struct Spec {
+    kind: Kind,
+    span: Span,
+    methods: Vec<LitStr>,
+    at: Vec<AtExpr>,
+    slice: Option<(Option<AtExpr>, Option<AtExpr>)>,
+    cancellable: bool,
+    index: Option<Expr>,
+    require: Option<Expr>,
+    expect: Option<Expr>,
+    allow: Option<Expr>,
+    order: Option<Expr>,
+}
+
+fn parse_spec(kind: Kind, attr: &Attribute) -> syn::Result<Spec> {
+    let mut spec = Spec {
+        kind,
+        span: attr.span(),
+        methods: Vec::new(),
+        at: Vec::new(),
+        slice: None,
+        cancellable: false,
+        index: None,
+        require: None,
+        expect: None,
+        allow: None,
+        order: None,
+    };
+    let args = match &attr.meta {
+        syn::Meta::Path(_) => Punctuated::new(),
+        _ => attr.parse_args_with(Punctuated::<HArg, Token![,]>::parse_terminated)?,
+    };
+    for arg in args {
+        match arg {
+            HArg::Flag(f) => match f.to_string().as_str() {
+                "cancellable" if kind == Kind::Inject => spec.cancellable = true,
+                other => {
+                    return Err(syn::Error::new(
+                        f.span(),
+                        format!("unknown flag `{other}` for #[{}]", kind.name()),
+                    ));
+                }
+            },
+            HArg::Kv(k, v) => {
+                let key = k.to_string();
+                match (key.as_str(), v) {
+                    ("method", HValue::Strs(s)) => spec.methods.extend(s),
+                    ("at", HValue::At(a)) => spec.at.push(a),
+                    ("slice", HValue::Slice(f, t)) => spec.slice = Some((f, t)),
+                    ("constant", HValue::Const(c, v)) if kind == Kind::ModifyConstant => {
+                        spec.at.push(constant_at(&c, v)?);
+                    }
+                    ("index", HValue::Expr(e)) if kind == Kind::ModifyArg => spec.index = Some(e),
+                    ("require", HValue::Expr(e)) => spec.require = Some(e),
+                    ("expect", HValue::Expr(e)) => spec.expect = Some(e),
+                    ("allow", HValue::Expr(e)) => spec.allow = Some(e),
+                    ("order", HValue::Expr(e)) => spec.order = Some(e),
+                    (other, _) => {
+                        return Err(syn::Error::new(
+                            k.span(),
+                            format!("unknown or misplaced key `{other}` for #[{}]", kind.name()),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(spec)
+}
+
+/// `constant = int(20)` -> `constant(int = 20)`.
+fn constant_at(kind: &Ident, value: Option<Expr>) -> syn::Result<AtExpr> {
+    let k = kind.to_string();
+    let arg = match (k.as_str(), value) {
+        ("null", None) => at::AtArg::Flag(kind.clone()),
+        ("int" | "long" | "float" | "double" | "string" | "class", Some(v)) => {
+            at::AtArg::Kv(kind.clone(), v)
+        }
+        _ => {
+            return Err(syn::Error::new(
+                kind.span(),
+                "expected int(..), long(..), float(..), double(..), string(..), class(..) or null",
+            ));
+        }
+    };
+    Ok(AtExpr {
+        name: Ident::new("constant", kind.span()),
+        args: vec![arg],
+    })
+}
+
+/// What a handler parameter is.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+enum Role {
+    Env,
+    This(Type),
+    /// `&mut CallbackInfo` (`None`) or `&mut CallbackInfoReturnable<T>`.
+    Ci(Type, Option<Type>),
+    Value(Type),
+}
+
+fn last_segment(ty: &Type) -> Option<&syn::PathSegment> {
+    match ty {
+        Type::Path(p) if p.qself.is_none() => p.path.segments.last(),
+        Type::Group(g) => last_segment(&g.elem),
+        Type::Paren(p) => last_segment(&p.elem),
+        _ => None,
+    }
+}
+
+fn first_type_arg(seg: &syn::PathSegment) -> Option<Type> {
+    match &seg.arguments {
+        PathArguments::AngleBracketed(a) => a.args.iter().find_map(|g| match g {
+            GenericArgument::Type(t) => Some(t.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+fn classify(arg: &syn::PatType) -> syn::Result<Role> {
+    let name = match &*arg.pat {
+        Pat::Ident(p) => p.ident.to_string(),
+        _ => String::new(),
+    };
+    let ty = &*arg.ty;
+    if let Type::Reference(r) = ty {
+        let seg = last_segment(&r.elem);
+        let seg_name = seg.map(|s| s.ident.to_string()).unwrap_or_default();
+        return match seg_name.as_str() {
+            "Env" => Ok(Role::Env),
+            "CallbackInfo" => Ok(Role::Ci((*r.elem).clone(), None)),
+            "CallbackInfoReturnable" => {
+                let t = seg.and_then(first_type_arg).ok_or_else(|| {
+                    syn::Error::new_spanned(ty, "CallbackInfoReturnable needs its value type")
+                })?;
+                Ok(Role::Ci((*r.elem).clone(), Some(t)))
+            }
+            _ => Err(syn::Error::new_spanned(
+                ty,
+                "handler parameters are Java values (passed by value), `&mut Env`, \
+                 or `&mut CallbackInfo[Returnable<T>]`",
+            )),
+        };
+    }
+    if name == "this" || name == "_this" {
+        return Ok(Role::This(ty.clone()));
+    }
+    Ok(Role::Value(ty.clone()))
+}
+
+/// Replaces named lifetimes with `'_`, for use in function bodies.
+pub fn infer_lifetimes(ty: &Type) -> Type {
+    struct V;
+    impl VisitMut for V {
+        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
+            if l.ident != "static" {
+                *l = syn::Lifetime::new("'_", l.span());
+            }
+        }
+    }
+    let mut ty = ty.clone();
+    V.visit_type_mut(&mut ty);
+    ty
+}
+
+/// Types whose first generic parameter is the JNI frame lifetime.
+const FRAME_TYPES: &[&str] = &[
+    "Env",
+    "CallbackInfo",
+    "CallbackInfoReturnable",
+    "JObject",
+    "JString",
+    "JClass",
+    "JThrowable",
+];
+
+/// Lifetime elision for handlers that declare no lifetime: adds `'local`
+/// (the native method's frame), and uses it for every `'_` and for the
+/// lifetime left out of the frame types above. So `fn f(env: &mut Env) ->
+/// Result<JString>` means `fn f<'local>(env: &mut Env<'local>) ->
+/// Result<JString<'local>>`. Other types (bindings) get it with `'_`:
+/// `Game<'_>`.
+fn elide_lifetimes(sig: &mut syn::Signature) {
+    if sig.generics.lifetimes().next().is_some() {
+        return;
+    }
+    struct V(syn::Lifetime, bool);
+    impl VisitMut for V {
+        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
+            if l.ident == "_" {
+                *l = self.0.clone();
+                self.1 = true;
+            }
+        }
+        fn visit_path_segment_mut(&mut self, seg: &mut syn::PathSegment) {
+            syn::visit_mut::visit_path_segment_mut(self, seg);
+            if !FRAME_TYPES.contains(&seg.ident.to_string().as_str()) {
+                return;
+            }
+            let lt = GenericArgument::Lifetime(self.0.clone());
+            match &mut seg.arguments {
+                PathArguments::None => {
+                    seg.arguments = PathArguments::AngleBracketed(syn::parse_quote!(<#lt>));
+                    self.1 = true;
+                }
+                PathArguments::AngleBracketed(a) => {
+                    if !a
+                        .args
+                        .iter()
+                        .any(|g| matches!(g, GenericArgument::Lifetime(_)))
+                    {
+                        a.args.insert(0, lt);
+                        self.1 = true;
+                    }
+                }
+                PathArguments::Parenthesized(_) => {}
+            }
+        }
+    }
+    let lt = syn::Lifetime::new("'local", Span::call_site());
+    let mut v = V(lt.clone(), false);
+    for input in &mut sig.inputs {
+        if let FnArg::Typed(pt) = input {
+            v.visit_type_mut(&mut pt.ty);
+        }
+    }
+    if let ReturnType::Type(_, ty) = &mut sig.output {
+        v.visit_type_mut(ty);
+    }
+    if v.1 {
+        sig.generics.params.insert(0, syn::parse_quote!(#lt));
+    }
+}
+
+/// The return type of a handler: the Java value type and whether it is
+/// written as `Result<T, E>`.
+fn return_type(ret: &ReturnType) -> (Type, bool) {
+    match ret {
+        ReturnType::Default => (syn::parse_quote!(()), false),
+        ReturnType::Type(_, ty) => {
+            if let Some(seg) = last_segment(ty) {
+                if seg.ident == "Result" {
+                    if let Some(t) = first_type_arg(seg) {
+                        return (t, true);
+                    }
+                }
+            }
+            ((**ty).clone(), false)
+        }
+    }
+}
+
+/// One JNI parameter of the trampoline.
+struct JniParam {
+    /// Index of the handler parameter it feeds.
+    index: usize,
+    ty: Type,
+}
+
+/// `snake_case` -> `lowerCamelCase`, for `#[overwrite]` without `method`.
+fn lower_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = false;
+    for (i, c) in s.trim_start_matches('_').chars().enumerate() {
+        if c == '_' {
+            up = i > 0;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+struct Generated {
+    trampoline: TokenStream,
+    build: TokenStream,
+}
+
+fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result<Generated> {
+    let p = private();
+    let fn_name = &f.sig.ident.clone();
+    let kind = spec.kind;
+
+    if f.sig.receiver().is_some() {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "handlers take `this: Target` instead of `self`",
+        ));
+    }
+    if f.sig.asyncness.is_some() || f.sig.generics.type_params().count() > 0 {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "handlers cannot be async or generic over types",
+        ));
+    }
+
+    elide_lifetimes(&mut f.sig);
+
+    // Classify parameters.
+    let mut roles = Vec::new();
+    for input in &f.sig.inputs {
+        let FnArg::Typed(pt) = input else {
+            unreachable!("receiver checked above")
+        };
+        roles.push(classify(pt)?);
+    }
+    let count = |pred: fn(&Role) -> bool| roles.iter().filter(|r| pred(r)).count();
+    if count(|r| matches!(r, Role::Env)) > 1 {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "at most one `&mut Env` parameter",
+        ));
+    }
+    if count(|r| matches!(r, Role::Ci(..))) > 1 {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "at most one CallbackInfo parameter",
+        ));
+    }
+    if count(|r| matches!(r, Role::Ci(..))) > 0 && kind != Kind::Inject {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "only #[inject] handlers take a CallbackInfo",
+        ));
+    }
+    let this = roles.iter().position(|r| matches!(r, Role::This(_)));
+    if this.is_some() && kind == Kind::ModifyArg {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "#[modify_arg] handlers do not get `this`",
+        ));
+    }
+    let ci = roles.iter().position(|r| matches!(r, Role::Ci(..)));
+    let values: Vec<usize> = roles
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, Role::Value(_)))
+        .map(|(i, _)| i)
+        .collect();
+    let ty_of = |i: usize| -> Type {
+        match &roles[i] {
+            Role::This(t) | Role::Value(t) | Role::Ci(t, _) => t.clone(),
+            Role::Env => unreachable!(),
+        }
+    };
+    let (ret_ty, is_result) = return_type(&f.sig.output);
+
+    // The JNI parameter order the injector uses.
+    let param = |i: usize| JniParam {
+        index: i,
+        ty: ty_of(i),
+    };
+    let mut jni: Vec<JniParam> = Vec::new();
+    match kind {
+        // ([this] args.. [ci])
+        Kind::Inject | Kind::Overwrite => {
+            jni.extend(this.map(param));
+            jni.extend(values.iter().copied().map(param));
+            jni.extend(ci.map(param));
+        }
+        // (original [this] [args..])
+        Kind::ModifyReturnValue | Kind::ModifyConstant => {
+            let Some((&first, rest)) = values.split_first() else {
+                return Err(syn::Error::new_spanned(
+                    &f.sig,
+                    "the first value parameter is the original value",
+                ));
+            };
+            jni.push(param(first));
+            jni.extend(this.map(param));
+            jni.extend(rest.iter().copied().map(param));
+        }
+        // (receiver? args.. [this])
+        Kind::Redirect => {
+            jni.extend(values.iter().copied().map(param));
+            jni.extend(this.map(param));
+        }
+        // (arg) or (all args..)
+        Kind::ModifyArg => {
+            if values.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &f.sig,
+                    "a #[modify_arg] handler takes the argument (or all arguments)",
+                ));
+            }
+            jni.extend(values.iter().copied().map(param));
+        }
+    }
+
+    // Trampoline.
+    let tramp = format_ident!("__patchit_{}", fn_name);
+    let generics: Vec<Ident> = (0..jni.len()).map(|i| format_ident!("__A{}", i)).collect();
+    let raw_args: Vec<Ident> = (0..jni.len()).map(|i| format_ident!("__j{}", i)).collect();
+    let mut converts = Vec::new();
+    for (k, jp) in jni.iter().enumerate() {
+        let local = format_ident!("__a{}", jp.index);
+        let ty = infer_lifetimes(&jp.ty);
+        let raw = &raw_args[k];
+        converts.push(quote! {
+            let mut #local: #ty = unsafe {
+                <#ty as #p::FromJni<'_>>::from_abi(&*__env, #p::cast(#raw))
+            };
+        });
+    }
+    let call_args = roles.iter().enumerate().map(|(i, r)| {
+        let local = format_ident!("__a{}", i);
+        match r {
+            Role::Env => quote!(&mut *__env),
+            Role::Ci(..) => quote!(&mut #local),
+            _ => quote!(#local),
+        }
+    });
+    let wrap = if is_result {
+        quote!(#p::result)
+    } else {
+        quote!(#p::plain)
+    };
+    let ret_infer = infer_lifetimes(&ret_ty);
+    let trampoline = quote_spanned! {f.sig.span()=>
+        #[doc(hidden)]
+        #[allow(non_snake_case, unused_mut, clippy::all)]
+        extern "system" fn #tramp<'local, #(#generics: ::core::marker::Copy + 'static,)* __R: ::core::marker::Copy + ::core::default::Default + 'static>(
+            mut __unowned: #p::EnvUnowned<'local>,
+            _: #p::jclass,
+            #(#raw_args: #generics,)*
+        ) -> __R {
+            __unowned
+                .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
+                    #(#converts)*
+                    let __r: #ret_infer = #wrap(<#self_ty>::#fn_name(#(#call_args),*))?;
+                    ::core::result::Result::Ok(#p::cast(#p::IntoJni::into_abi(__r)))
+                })
+                .resolve::<#p::ThrowRuntimeExAndDefault>()
+        }
+    };
+
+    // Descriptors (computed at run time from `JavaType::DESC`).
+    let desc_of = |ty: &Type| {
+        let ty = infer_lifetimes(ty);
+        quote!(<#ty as #p::JavaType>::DESC)
+    };
+    let abi_of = |ty: &Type| {
+        let ty = infer_lifetimes(ty);
+        quote!(<#ty as #p::JavaType>::Abi)
+    };
+    let jni_descs: Vec<_> = jni.iter().map(|j| desc_of(&j.ty)).collect();
+    let jni_abis: Vec<_> = jni.iter().map(|j| abi_of(&j.ty)).collect();
+    let ret_desc = desc_of(&ret_ty);
+    let ret_abi = abi_of(&ret_ty);
+    let value_descs: Vec<_> = values.iter().map(|&i| desc_of(&ty_of(i))).collect();
+
+    // Target method selector: names from `method`, the descriptor (or its
+    // parameter part) inferred from the signature when that is possible.
+    let method_names: Vec<LitStr> = if spec.methods.is_empty() {
+        if kind == Kind::Overwrite {
+            vec![LitStr::new(
+                &lower_camel(&fn_name.to_string()),
+                fn_name.span(),
+            )]
+        } else {
+            return Err(syn::Error::new(spec.span, "`method = \"..\"` is required"));
+        }
+    } else {
+        spec.methods.clone()
+    };
+    let (sel_params, sel_ret) = match kind {
+        Kind::Inject if !values.is_empty() => {
+            let ret = match ci.map(|i| &roles[i]) {
+                Some(Role::Ci(_, Some(t))) => {
+                    let d = desc_of(t);
+                    quote!(::core::option::Option::Some(#d))
+                }
+                Some(Role::Ci(_, None)) => quote!(::core::option::Option::Some("V")),
+                _ => quote!(::core::option::Option::None),
+            };
+            (
+                quote!(::core::option::Option::Some(&[#(#value_descs),*][..])),
+                ret,
+            )
+        }
+        Kind::ModifyReturnValue if values.len() > 1 => {
+            let rest = &value_descs[1..];
+            let first = &value_descs[0];
+            (
+                quote!(::core::option::Option::Some(&[#(#rest),*][..])),
+                quote!(::core::option::Option::Some(#first)),
+            )
+        }
+        Kind::ModifyConstant if values.len() > 1 => {
+            let rest = &value_descs[1..];
+            (
+                quote!(::core::option::Option::Some(&[#(#rest),*][..])),
+                quote!(::core::option::Option::None),
+            )
+        }
+        Kind::Overwrite => (
+            quote!(::core::option::Option::Some(&[#(#value_descs),*][..])),
+            quote!(::core::option::Option::Some(#ret_desc)),
+        ),
+        _ => (
+            quote!(::core::option::Option::None),
+            quote!(::core::option::Option::None),
+        ),
+    };
+
+    // Injector.
+    let has_this = this.is_some();
+    let has_args = |n: usize| values.len() > n;
+    let injector = match kind {
+        Kind::Inject => {
+            let args = has_args(0);
+            let mut t =
+                quote!(#p::injectors::Inject::new(__h).with_this(#has_this).with_args(#args));
+            if spec.cancellable {
+                t = quote!(#t.cancellable());
+            }
+            if ci.is_some() {
+                t = quote!(#t.callback_info());
+            }
+            t
+        }
+        Kind::ModifyReturnValue => {
+            let args = has_args(1);
+            quote!(#p::injectors::ModifyReturnValue::new(__h).with_this(#has_this).with_args(#args))
+        }
+        Kind::ModifyConstant => {
+            let args = has_args(1);
+            quote!(#p::injectors::ModifyConstant::new(__h).with_this(#has_this).with_args(#args))
+        }
+        Kind::Redirect => quote!(#p::injectors::Redirect::new(__h).with_this(#has_this)),
+        Kind::ModifyArg => {
+            let index = spec
+                .index
+                .as_ref()
+                .ok_or_else(|| syn::Error::new(spec.span, "#[modify_arg] needs `index = N`"))?;
+            let mut t = quote!(#p::injectors::ModifyArg::new(__h, #index));
+            if values.len() > 1 {
+                t = quote!(#t.all_args());
+            }
+            t
+        }
+        Kind::Overwrite => quote!(#p::injectors::Overwrite::new(__h)),
+    };
+
+    // Points.
+    let mut ats = spec.at.clone();
+    if ats.is_empty() {
+        match kind {
+            Kind::Inject | Kind::Overwrite => ats.push(at::named("head")),
+            Kind::ModifyReturnValue => ats.push(at::named("return")),
+            _ => {
+                return Err(syn::Error::new(
+                    spec.span,
+                    format!("#[{}] needs `at = ..`", kind.name()),
+                ));
+            }
+        }
+    }
+    let mut at_specs = Vec::new();
+    for a in &ats {
+        let mut s = a.to_spec(&p)?;
+        if let Some((from, to)) = &spec.slice {
+            let from = match from {
+                Some(a) => {
+                    let s = a.to_spec(&p)?;
+                    quote!(::core::option::Option::Some(#s))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+            let to = match to {
+                Some(a) => {
+                    let s = a.to_spec(&p)?;
+                    quote!(::core::option::Option::Some(#s))
+                }
+                None => quote!(::core::option::Option::None),
+            };
+            s = quote!(#s.slice(#from, #to));
+        }
+        at_specs.push(s);
+    }
+    let mut extra = Vec::new();
+    for (name, e) in [
+        ("require", &spec.require),
+        ("expect", &spec.expect),
+        ("allow", &spec.allow),
+        ("order", &spec.order),
+    ] {
+        if let Some(e) = e {
+            let m = Ident::new(name, Span::call_site());
+            extra.push(quote!(.#m(#e)));
+        }
+    }
+
+    let fn_name_str = fn_name.to_string();
+    let build = quote! {
+        {
+            let __id = concat!(module_path!(), "::", stringify!(#self_ty), "::", #fn_name_str);
+            let __desc = #p::desc(&[#(#jni_descs),*], #ret_desc);
+            // Safety: the trampoline implements a static native method with
+            // parameters `jni_descs` and return `ret_desc`; it is
+            // instantiated with exactly their C types.
+            let __h = unsafe {
+                __b.native(
+                    __id,
+                    __desc,
+                    <#self_ty>::#tramp::<#(#jni_abis,)* #ret_abi> as *mut ::core::ffi::c_void,
+                )
+            };
+            let mut __inj = #p::Injection::new(#fn_name_str, #injector) #(#extra)*;
+            #(
+                __inj = __inj.method(#p::selector(#method_names, #sel_params, #sel_ret)?);
+            )*
+            #(
+                __inj = __inj.at(__b.at(&#at_specs)?);
+            )*
+            __b.inject(__inj);
+        }
+    };
+    Ok(Generated { trampoline, build })
+}
+
+pub fn expand_impl(mut item: ItemImpl) -> syn::Result<TokenStream> {
+    if item.trait_.is_some() {
+        return Err(syn::Error::new_spanned(
+            &item,
+            "#[mixin_impl] goes on an inherent impl block",
+        ));
+    }
+    let self_ty = (*item.self_ty).clone();
+    let mut tramps = Vec::new();
+    let mut builds = Vec::new();
+    let mut errors: Option<syn::Error> = None;
+    for it in &mut item.items {
+        let ImplItem::Fn(f) = it else { continue };
+        let mut found = None;
+        let mut keep = Vec::new();
+        for a in f.attrs.drain(..) {
+            match Kind::from_attr(&a) {
+                Some(k) if found.is_none() => found = Some((k, a)),
+                Some(_) => {
+                    let e = syn::Error::new_spanned(&a, "a handler has one injector attribute");
+                    match &mut errors {
+                        Some(es) => es.combine(e),
+                        None => errors = Some(e),
+                    }
+                }
+                None => keep.push(a),
+            }
+        }
+        f.attrs = keep;
+        let Some((kind, attr)) = found else { continue };
+        let res = parse_spec(kind, &attr).and_then(|spec| expand_handler(&self_ty, f, spec));
+        match res {
+            Ok(g) => {
+                tramps.push(g.trampoline);
+                builds.push(g.build);
+            }
+            Err(e) => match &mut errors {
+                Some(es) => es.combine(e),
+                None => errors = Some(e),
+            },
+        }
+    }
+    if let Some(e) = errors {
+        return Err(e);
+    }
+    let (impl_g, _, where_g) = item.generics.split_for_impl();
+    Ok(quote! {
+        #item
+
+        impl #impl_g #self_ty #where_g {
+            #(#tramps)*
+        }
+
+        impl #impl_g ::patchit::Mixin for #self_ty #where_g {
+            fn build(__b: &mut ::patchit::MixinBuilder<'_>) -> ::patchit::Result<()> {
+                #(#builds)*
+                ::core::result::Result::Ok(())
+            }
+        }
+    })
+}

@@ -1,0 +1,27 @@
+[package]
+name = "patchit"
+description = "Mixin-style patching of JVM classes with handlers written in Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+patchit-classfile = { path = "../patchit-classfile" }
+patchit-inject = { path = "../patchit-inject" }
+patchit-macros = { path = "../patchit-macros" }
+jni = "=0.22.4"
+thiserror = "2.0"
+
+[dev-dependencies]
+jni = { version = "=0.22.4", features = ["invocation"] }
+
+# The JNI glue needs `unsafe`, so this crate does not inherit the
+# workspace's `unsafe_code = "forbid"`.
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

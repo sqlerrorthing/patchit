@@ -1,0 +1,71 @@
+//! Items the macros expand to. Not public API.
+
+pub use jni;
+pub use jni::EnvUnowned;
+pub use jni::errors::ThrowRuntimeExAndDefault;
+pub use jni::sys::{jclass, jobject};
+pub use patchit_classfile::Opcode;
+pub use patchit_inject::injectors;
+pub use patchit_inject::{AtSpec, Handler, Injection, MemberRef, Shift};
+
+pub use crate::types::{FromJni, IntoJni, JavaType};
+
+/// `(params)ret`.
+pub fn desc(params: &[&str], ret: &str) -> String {
+    let mut d = String::from("(");
+    for p in params {
+        d.push_str(p);
+    }
+    d.push(')');
+    d.push_str(ret);
+    d
+}
+
+/// The target-method selector of a handler: `method` as written if it
+/// has a descriptor, otherwise the name plus what the handler's signature
+/// tells: `name(params)` or `name(params)ret`.
+pub fn selector(
+    method: &str,
+    params: Option<&[&str]>,
+    ret: Option<&str>,
+) -> crate::Result<MemberRef> {
+    if method.contains('(') || method.contains(':') || params.is_none() {
+        return Ok(MemberRef::parse(method)?);
+    }
+    let mut text = method.to_owned();
+    if let Some(params) = params {
+        text.push('(');
+        for p in params {
+            text.push_str(p);
+        }
+        text.push(')');
+        if let Some(r) = ret {
+            text.push_str(r);
+        }
+    }
+    Ok(MemberRef::parse(&text)?)
+}
+
+/// `Ok`-wraps a plain value. The macros call this for handlers whose
+/// return type is not written as `Result<..>`.
+#[inline]
+pub fn plain<T>(v: T) -> crate::Result<T> {
+    Ok(v)
+}
+
+/// Converts the error of a handler returning `Result<T, E>`.
+#[inline]
+pub fn result<T, E: Into<crate::Error>>(r: Result<T, E>) -> crate::Result<T> {
+    r.map_err(Into::into)
+}
+
+/// Reinterprets a JNI value. The trampolines are generic over their C
+/// types (so that their signatures need no lifetimes) and are only ever
+/// instantiated with `<T as JavaType>::Abi`, so `A` and `B` are the same
+/// type; this only makes that visible to the compiler.
+#[inline(always)]
+pub fn cast<A: Copy + 'static, B: Copy + 'static>(a: A) -> B {
+    assert!(std::any::TypeId::of::<A>() == std::any::TypeId::of::<B>());
+    // Safety: same type.
+    unsafe { std::mem::transmute_copy(&a) }
+}
