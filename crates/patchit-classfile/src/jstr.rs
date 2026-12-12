@@ -93,6 +93,15 @@ impl<'a> JStr<'a> {
         JStr(Cow::Owned(self.0.into_owned()))
     }
 
+    /// A sub-slice of the bytes, borrowed from the same buffer when this
+    /// string is borrowed.
+    pub fn slice(&self, range: std::ops::Range<usize>) -> JStr<'a> {
+        match &self.0 {
+            Cow::Borrowed(b) => JStr(Cow::Borrowed(&b[range])),
+            Cow::Owned(v) => JStr(Cow::Owned(v[range].to_vec())),
+        }
+    }
+
     /// Borrows without cloning owned data.
     pub fn borrowed(&self) -> JStr<'_> {
         JStr(Cow::Borrowed(&self.0))
@@ -180,6 +189,12 @@ impl<'a> From<&'a str> for JStr<'a> {
 impl From<String> for JStr<'static> {
     fn from(s: String) -> Self {
         JStr::from_string(s)
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for JStr<'_> {
+    fn borrow(&self) -> &[u8] {
+        &self.0
     }
 }
 

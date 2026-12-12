@@ -48,6 +48,13 @@ pub enum Error {
     /// stack map frames; widening it would require frame computation.
     #[error("conditional jump offset does not fit in 16 bits and the method has stack map frames")]
     JumpTooFar,
+    /// Frame computation failed at the given index of the instruction list.
+    #[error("cannot compute frames at instruction {insn}: {reason}")]
+    Frames { insn: usize, reason: &'static str },
+    /// Frame computation needed the super class of a class that the
+    /// [`ClassHierarchy`](crate::hierarchy::ClassHierarchy) doesn't know.
+    #[error("class {0} is not in the class hierarchy")]
+    UnknownClass(String),
     /// An instruction carries an opcode that does not belong to its kind.
     #[error("invalid instruction: {0}")]
     InvalidInstruction(&'static str),

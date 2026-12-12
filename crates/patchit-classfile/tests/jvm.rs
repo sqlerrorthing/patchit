@@ -25,7 +25,12 @@ fn rewritten_fixture_runs_identically() {
         for path in class_files(&original) {
             let bytes = std::fs::read(&path).unwrap();
             let node = ClassNode::parse(&bytes).unwrap();
-            let out = node.to_bytes_with(WriteOptions { compute_maxs }).unwrap();
+            let out = node
+                .to_bytes_with(WriteOptions {
+                    compute_maxs,
+                    ..Default::default()
+                })
+                .unwrap();
             assert_eq!(ClassNode::parse(&out).unwrap(), node, "{}", path.display());
             if compute_maxs {
                 for m in &node.methods {
@@ -176,9 +181,7 @@ fn generated_class_with_wide_jump_runs() {
         attributes: vec![],
     });
 
-    let bytes = class
-        .to_bytes_with(WriteOptions { compute_maxs: true })
-        .unwrap();
+    let bytes = class.to_bytes_with(WriteOptions::maxs()).unwrap();
     // The conditional jump became `ifne +8; goto_w`.
     let reparsed = ClassNode::parse(&bytes).unwrap();
     let insns = &reparsed
@@ -194,4 +197,39 @@ fn generated_class_with_wide_jump_runs() {
     let dir = scratch_dir("generated");
     std::fs::write(dir.join("Gen.class"), bytes).unwrap();
     assert_eq!(java_with_verify(&home, &dir, "Gen"), "0\n20001\n");
+}
+
+/// Every fixture class with frames and maxs recomputed from scratch runs
+/// identically under `-Xverify:all`.
+#[test]
+fn fixture_with_recomputed_frames_runs_identically() {
+    let Some(home) = require_jdk("fixture_with_recomputed_frames_runs_identically") else {
+        return;
+    };
+    let Some(mut hierarchy) = java_base_hierarchy(&home) else {
+        return;
+    };
+    let original = compile_fixture(&home, "Fixture.java", "fixture-frames-orig");
+    let expected = java_with_verify(&home, &original, "Fixture");
+    let files = class_files(&original);
+    for path in &files {
+        hierarchy.add_bytes(&std::fs::read(path).unwrap()).unwrap();
+    }
+    let rewritten = scratch_dir("fixture-frames");
+    for path in &files {
+        let bytes = std::fs::read(path).unwrap();
+        let mut node = ClassNode::parse(&bytes).unwrap();
+        for m in &mut node.methods {
+            if let Some(code) = &mut m.code {
+                code.insns.retain(|i| !matches!(i, Insn::Frame(_)));
+                code.max_stack = 0;
+                code.max_locals = 0;
+            }
+        }
+        let out = node
+            .to_bytes_with(WriteOptions::frames(&hierarchy))
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        std::fs::write(rewritten.join(path.strip_prefix(&original).unwrap()), out).unwrap();
+    }
+    assert_eq!(java_with_verify(&home, &rewritten, "Fixture"), expected);
 }
