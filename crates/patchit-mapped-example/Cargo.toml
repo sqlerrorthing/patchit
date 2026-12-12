@@ -1,0 +1,28 @@
+[package]
+name = "patchit-mapped-example"
+description = "Example: mixins and bindings written in named identifiers, compiled against an obfuscated class with mappings chosen by Cargo features"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["yarn"]
+# Tiny v2 mappings (`mappings/demo.tiny`), like Fabric's Yarn.
+yarn = []
+# ProGuard mappings (`mappings/demo.txt`), like Mojang's.
+mojmap = []
+
+[dependencies]
+patchit = { path = "../patchit" }
+
+[build-dependencies]
+patchit-bindgen = { path = "../patchit-bindgen" }
+
+[dev-dependencies]
+jni = { version = "=0.22.4", features = ["invocation"] }
+
+[lints.rust]
+missing_debug_implementations = "warn"

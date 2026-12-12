@@ -1,0 +1,14 @@
+[package]
+name = "patchit-mappings"
+description = "Java obfuscation mappings (Tiny v1/v2, ProGuard, SRG, TSRG v1/v2): parsing, merging and remapping of class, member and descriptor names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = "2.0"
+
+[lints]
+workspace = true

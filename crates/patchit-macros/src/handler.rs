@@ -576,7 +576,6 @@ fn expand_handler(
     let jni_abis: Vec<_> = jni.iter().map(|j| abi_of(&j.ty)).collect();
     let ret_desc = desc_of(&ret_ty);
     let ret_abi = abi_of(&ret_ty);
-    let value_descs: Vec<_> = values.iter().map(|&i| desc_of(&ty_of(i))).collect();
 
     // Target method selector: names from `method`, the descriptor (or its
     // parameter part) inferred from the signature when that is possible.
@@ -592,45 +591,105 @@ fn expand_handler(
     } else {
         spec.methods.clone()
     };
-    let (sel_params, sel_ret) = match kind {
-        Kind::Inject if !values.is_empty() => {
-            let ret = match ci.map(|i| &roles[i]) {
-                Some(Role::Ci(_, Some(t))) => {
-                    let d = desc_of(t);
-                    quote!(::core::option::Option::Some(#d))
-                }
-                Some(Role::Ci(_, None)) => quote!(::core::option::Option::Some("V")),
-                _ => quote!(::core::option::Option::None),
-            };
-            (
-                quote!(::core::option::Option::Some(&[#(#value_descs),*][..])),
-                ret,
-            )
-        }
-        Kind::ModifyReturnValue if values.len() > 1 => {
-            let rest = &value_descs[1..];
-            let first = &value_descs[0];
-            (
-                quote!(::core::option::Option::Some(&[#(#rest),*][..])),
-                quote!(::core::option::Option::Some(#first)),
-            )
-        }
-        Kind::ModifyConstant if values.len() > 1 => {
-            let rest = &value_descs[1..];
-            (
-                quote!(::core::option::Option::Some(&[#(#rest),*][..])),
+    // As `Option<&[&str]>` / `Option<&str>`, built with `d` (run-time or
+    // `const` descriptor expressions).
+    let sel_for = |d: &dyn Fn(&Type) -> TokenStream| -> (TokenStream, TokenStream) {
+        let value_descs: Vec<TokenStream> = values.iter().map(|&i| d(&ty_of(i))).collect();
+        let ret_desc = d(&ret_ty);
+        match kind {
+            Kind::Inject if !values.is_empty() => {
+                let ret = match ci.map(|i| &roles[i]) {
+                    Some(Role::Ci(_, Some(t))) => {
+                        let d = d(t);
+                        quote!(::core::option::Option::Some(#d))
+                    }
+                    Some(Role::Ci(_, None)) => quote!(::core::option::Option::Some("V")),
+                    _ => quote!(::core::option::Option::None),
+                };
+                (
+                    quote!(::core::option::Option::Some(&[#(#value_descs),*]as &[&'static str])),
+                    ret,
+                )
+            }
+            Kind::ModifyReturnValue if values.len() > 1 => {
+                let rest = &value_descs[1..];
+                let first = &value_descs[0];
+                (
+                    quote!(::core::option::Option::Some(&[#(#rest),*]as &[&'static str])),
+                    quote!(::core::option::Option::Some(#first)),
+                )
+            }
+            Kind::ModifyConstant if values.len() > 1 => {
+                let rest = &value_descs[1..];
+                (
+                    quote!(::core::option::Option::Some(&[#(#rest),*]as &[&'static str])),
+                    quote!(::core::option::Option::None),
+                )
+            }
+            Kind::Overwrite => (
+                quote!(::core::option::Option::Some(&[#(#value_descs),*]as &[&'static str])),
+                quote!(::core::option::Option::Some(#ret_desc)),
+            ),
+            _ => (
                 quote!(::core::option::Option::None),
-            )
+                quote!(::core::option::Option::None),
+            ),
         }
-        Kind::Overwrite => (
-            quote!(::core::option::Option::Some(&[#(#value_descs),*][..])),
-            quote!(::core::option::Option::Some(#ret_desc)),
-        ),
-        _ => (
-            quote!(::core::option::Option::None),
-            quote!(::core::option::Option::None),
-        ),
     };
+    let (sel_params, sel_ret) = sel_for(&desc_of);
+    let desc_const = |ty: &Type| {
+        let ty = static_lifetimes(ty);
+        quote!(<#ty as #p::JavaType>::DESC)
+    };
+    let (sel_params_c, sel_ret_c) = sel_for(&desc_const);
+
+    // `method = ".."`: a name, optionally with a descriptor, in named
+    // identifiers. The descriptor is remapped now; the name is resolved
+    // against the targets' member tables in a `const` block (a compile
+    // error if the targets have no such method) and per target when the
+    // mixin is built.
+    let self_static = static_lifetimes(self_ty);
+    let mut selectors = Vec::new();
+    for m in &method_names {
+        let text = m.value();
+        let qualified = text.contains('*') || {
+            let head = &text[..text.find(['(', ':']).unwrap_or(text.len())];
+            head.contains(['.', '/', ';'])
+        };
+        if qualified || text.contains(':') {
+            let t = crate::remap::member_ref(&text).map_err(|e| syn::Error::new(m.span(), e))?;
+            selectors.push(quote! {
+                __inj = __inj.method(#p::selector(#t, #sel_params, #sel_ret)?);
+            });
+            continue;
+        }
+        let (name, desc) = match text.find('(') {
+            Some(i) => (&text[..i], Some(&text[i..])),
+            None => (text.as_str(), None),
+        };
+        let desc = match desc {
+            Some(d) => {
+                let d = crate::remap::desc(d).map_err(|e| syn::Error::new(m.span(), e))?;
+                quote!(::core::option::Option::Some(#d))
+            }
+            None => quote!(::core::option::Option::None),
+        };
+        let check = quote_spanned! {m.span()=>
+            const {
+                #p::check_method(
+                    <#self_static>::__PATCHIT_TARGETS, #name, #sel_params_c, #sel_ret_c, #desc,
+                )
+            };
+        };
+        selectors.push(quote! {
+            #check
+            for __n in #p::method_refs(
+                <#self_infer>::__PATCHIT_TARGETS, #name, #sel_params, #sel_ret, #desc,
+            ) {
+                __inj = __inj.method(#p::selector_with(__n, #desc, #sel_params, #sel_ret)?);
+            }
+        });
+    }
 
     // Injector.
     let has_this = this.is_some();
@@ -755,9 +814,7 @@ fn expand_handler(
                 )
             };
             let mut __inj = #p::Injection::new(#fn_name_str, #injector) #(#extra)*;
-            #(
-                __inj = __inj.method(#p::selector(#method_names, #sel_params, #sel_ret)?);
-            )*
+            #(#selectors)*
             #(
                 __inj = __inj.at(__b.at(&#at_specs)?);
             )*

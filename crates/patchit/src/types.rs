@@ -26,8 +26,17 @@ pub unsafe trait JavaType {
 ///
 /// `DESC` must be `L{INTERNAL_NAME};`.
 pub unsafe trait JavaClass: JavaType {
-    /// The internal name, e.g. `com/example/Player`.
+    /// The internal name, e.g. `com/example/Player`: the name the class
+    /// has at run time.
     const INTERNAL_NAME: &'static str;
+    /// The name in the namespace the code is written in, for bindings
+    /// generated with mappings (`net/minecraft/world/World` for runtime
+    /// `net/minecraft/class_1937`). Defaults to [`Self::INTERNAL_NAME`].
+    const NAMED_NAME: &'static str = Self::INTERNAL_NAME;
+    /// Named and runtime names of the class's members, for resolving
+    /// `method = "..."` at compile time. Empty (the default) means the
+    /// names in the code are runtime names.
+    const MEMBERS: &'static [crate::MemberName] = &[];
 }
 
 /// A handler parameter: built from the raw JNI value a native method

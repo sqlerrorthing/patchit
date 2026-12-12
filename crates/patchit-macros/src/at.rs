@@ -108,7 +108,7 @@ impl AtExpr {
     /// An expression of type `AtSpec`.
     pub fn to_spec(&self, p: &TokenStream) -> syn::Result<TokenStream> {
         let raw_name = unraw(&self.name);
-        let (value, positional_target) = match raw_name.as_str() {
+        let (value, _) = match raw_name.as_str() {
             "point" => (None, false),
             n => (Some(n.to_ascii_uppercase()), true),
         };
@@ -117,8 +117,10 @@ impl AtExpr {
         for arg in &self.args {
             match arg {
                 AtArg::Str(s) if value.is_none() => value = Some(s.value()),
-                AtArg::Str(s) if positional_target => calls.push(quote!(.target(#s))),
-                AtArg::Str(s) => calls.push(quote!(.target(#s))),
+                AtArg::Str(s) => {
+                    let t = remap_target(&raw_name, &s.value(), s.span())?;
+                    calls.push(quote!(.target(#t)));
+                }
                 AtArg::Flag(f) => {
                     let f_s = unraw(f);
                     match (raw_name.as_str(), f_s.as_str()) {
@@ -164,7 +166,7 @@ impl AtExpr {
                             calls.push(quote!(.opcode(#p::Opcode::#variant)));
                         }
                         "target" => {
-                            let t = value_text(v)?;
+                            let t = remap_target(&raw_name, &value_text(v)?, k.span())?;
                             calls.push(quote!(.target(#t)));
                         }
                         _ => {
@@ -178,7 +180,11 @@ impl AtExpr {
                             } else {
                                 key
                             };
-                            let t = value_text(v)?;
+                            let mut t = value_text(v)?;
+                            if key == "classValue" {
+                                t = crate::remap::class(&t)
+                                    .map_err(|e| syn::Error::new_spanned(v, e))?;
+                            }
                             calls.push(quote!(.arg(#key, #t)));
                         }
                     }
@@ -190,6 +196,23 @@ impl AtExpr {
         })?;
         Ok(quote!(#p::AtSpec::new(#value) #(#calls)*))
     }
+}
+
+/// The target of a point in runtime names: a class for `new(..)`, a
+/// member reference otherwise.
+fn remap_target(point: &str, text: &str, span: Span) -> syn::Result<String> {
+    let r = match point {
+        "new" => {
+            // `com/x/Foo`, `Lcom/x/Foo;` or a constructor `Lcom/x/Foo;<init>(..)V`.
+            if text.contains('(') || text.starts_with('L') && text.ends_with(';') {
+                crate::remap::member_ref(text)
+            } else {
+                crate::remap::class(text)
+            }
+        }
+        _ => crate::remap::member_ref(text),
+    };
+    r.map_err(|e| syn::Error::new(span, e))
 }
 
 fn shift(v: &Expr, p: &TokenStream) -> syn::Result<TokenStream> {

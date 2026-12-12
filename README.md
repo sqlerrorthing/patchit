@@ -11,6 +11,9 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | [`patchit-inject`](crates/patchit-inject) | Injector core: injection points, injectors, the class transformer |
 | [`patchit`](crates/patchit) | The user API: `#[mixin]`/`#[mixin_impl]` macros, JNI trampolines, bindings (on top of the `jni` crate) |
 | [`patchit-macros`](crates/patchit-macros) | The proc macros behind `patchit` |
+| [`patchit-mappings`](crates/patchit-mappings) | Obfuscation mappings: Tiny v1/v2, ProGuard, SRG, TSRG v1/v2; merging, remapping names, descriptors and signatures |
+| [`patchit-bindgen`](crates/patchit-bindgen) | `build.rs` generator of bindings from jars, with mappings applied |
+| [`patchit-mapped-example`](crates/patchit-mapped-example) | Example: mixins in named identifiers against obfuscated classes, mappings picked by Cargo features |
 
 ## `patchit-classfile`
 
@@ -236,6 +239,74 @@ undefined behavior. `tests/e2e_*.rs` run every injector in a real JVM
 (`-Xverify:all -Xcheck:jni`), with natives in the target and in a bridge
 class.
 
+## Mappings at compile time
+
+Code is written against *named* identifiers (Yarn, Mojang's names, ...);
+the compiled crate only contains *runtime* names (obfuscated or
+intermediary). Nothing is remapped at run time.
+
+`patchit-mappings` reads the common formats into one table of namespaces:
+
+| Format | Source | Namespaces |
+|---|---|---|
+| Tiny v2 / v1 | Fabric (Yarn, Intermediary) | from the header |
+| ProGuard | Mojang (`client.txt`) | `named`, `official` |
+| SRG, TSRG v1 | Forge / MCP | `official`, `srg` |
+| TSRG v2 | MCPConfig | from the header |
+
+Tables that share a namespace merge (`Mojang named→official` +
+`Intermediary official→intermediary` = `named→intermediary`), and a
+`Remapper` maps classes, fields, methods (with super types),
+descriptors, generic signatures and Mixin-style member references.
+
+`patchit-bindgen` runs in `build.rs`. Each `MappingSet` is tied to a Cargo
+feature of the crate; at most one may be on, and with none the bindings
+use runtime names:
+
+```rust
+// build.rs
+Builder::new()
+    .jar("libs/game.jar")
+    .mapping_set(MappingSet::new("yarn").file("mappings/yarn.tiny").runtime("intermediary"))
+    .mapping_set(MappingSet::new("mojmap").file("mappings/client.txt")
+        .file("mappings/intermediary.tiny").runtime("intermediary"))
+    .allow("net.minecraft.world.entity.**")
+    .write_to_out_dir("bindings.rs")?;
+```
+
+It generates one `java_class!` per class, in modules that follow the named
+packages, with `snake_case` methods and fields whose JNI names and
+descriptors are the runtime ones:
+
+```rust
+::patchit::java_class! {
+    @mapped("a", "net/demo/Game", [("tick", "(I)V", "a"), ...])
+    pub Game => ".a",
+    type_map = { Player => ".b" },
+    methods {
+        /// `attack(Lnet/demo/Player;)I` (runtime `a(Lb;)I`)
+        fn attack { sig = (arg0: Player) -> jint, name = "a" },
+        ...
+    },
+}
+```
+
+and sets `PATCHIT_MAPPINGS` for the crate, so the macros rewrite their
+attributes while it compiles:
+
+* `at = invoke("Lnet/demo/Player;getHealth()I")`, `field(..)`, `new(..)`,
+  `target = ".."`, `constant(class = ..)`, `#[mixin(target = "net/demo/Game")]`
+  and descriptors in `method = "name(..)"` are remapped by the macro;
+* `method = "tick"` is resolved in a `const` block against the member tables
+  of the mixin's targets (`JavaClass::MEMBERS`): a method the target does not
+  have, or overloads with different runtime names that the handler's
+  signature does not tell apart, is a compile error. The selector gets the
+  runtime descriptor, so `a(I)V` never also matches `a()I`.
+
+`crates/patchit-mapped-example` shows all of it on two obfuscated classes,
+with a `yarn` (Tiny) and a `mojmap` (ProGuard) feature, and runs the result
+in a JVM.
+
 ## Examples
 
 * `cargo run -p patchit-inject --example patcher`: the patcher alone, with
@@ -244,5 +315,7 @@ class.
   `PATH`.
 * `cargo run -p patchit --example mixin`: a mixin written with the macros,
   run in a JVM started through JNI (needs a JDK).
+* `cargo test -p patchit-mapped-example [--no-default-features --features
+  mojmap]`: named mixins against obfuscated classes, run in a JVM.
 * `cargo run -p patchit-classfile --example dump -- Foo.class`: print a
   class as a tree.
