@@ -60,7 +60,7 @@ impl<'a> ClassFile<'a> {
         let minor_version = c.u16()?;
         let major_version = c.u16()?;
         let pool = ConstantPool::parse(&mut c, bytes)?;
-        let access = AccessFlags(c.u16()?);
+        let access = AccessFlags::from_bits_retain(c.u16()?);
         let this_class = c.u16()?;
         let super_class = c.u16()?;
         let n = c.u16()? as usize;
@@ -135,7 +135,7 @@ fn parse_members<'a>(c: &mut Cursor<'a>) -> Result<Vec<RawMember<'a>>> {
     let n = c.u16()? as usize;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        let access = AccessFlags(c.u16()?);
+        let access = AccessFlags::from_bits_retain(c.u16()?);
         let name_index = c.u16()?;
         let descriptor_index = c.u16()?;
         let attributes = parse_attributes(c)?;
@@ -155,7 +155,7 @@ pub(crate) fn parse_attributes<'a>(c: &mut Cursor<'a>) -> Result<Vec<RawAttribut
     for _ in 0..n {
         let name_index = c.u16()?;
         let len = c.u32()? as usize;
-        let offset = c.pos();
+        let offset = c.offset();
         let data = c.bytes(len)?;
         out.push(RawAttribute {
             name_index,

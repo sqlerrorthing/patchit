@@ -23,6 +23,82 @@ pub struct ParseOptions {
     pub skip_frames: bool,
 }
 
+/// Debug info, frames and other attributes of a `Code` attribute.
+#[derive(Default)]
+struct CodeExtras<'a> {
+    /// `(start_pc, line)`.
+    lines: Vec<(u32, u16)>,
+    local_variables: Vec<LocalVariable<'a>>,
+    frames: Vec<(u32, Frame<'a>)>,
+    attributes: Vec<Attribute<'a>>,
+}
+
+/// `start_pc` and `length` of a local variable entry, as raw-offset labels.
+fn local_range(c: &mut Cursor<'_>) -> Result<(Label, Label)> {
+    let start = c.u16()? as u32;
+    let len = c.u16()? as u32;
+    Ok((Label(start), Label(start + len)))
+}
+
+/// Maps bytecode offsets to label ids. Ids are assigned in offset order to
+/// every offset that something refers to.
+struct LabelMap {
+    ids: Vec<u32>,
+    count: u32,
+}
+
+impl LabelMap {
+    fn build(
+        is_start: &[bool],
+        insns: &[(u32, Insn<'_>)],
+        try_catch: &[TryCatchBlock<'_>],
+        extras: &CodeExtras<'_>,
+    ) -> Result<Self> {
+        let code_len = is_start.len() - 1;
+        let mut refs = Vec::new();
+        for (_, insn) in insns {
+            insn.labels(|l| refs.push(l));
+        }
+        for t in try_catch {
+            refs.extend([t.start, t.end, t.handler]);
+        }
+        for v in &extras.local_variables {
+            refs.extend([v.start, v.end]);
+        }
+        refs.extend(extras.lines.iter().map(|&(pc, _)| Label(pc)));
+        for (pc, f) in &extras.frames {
+            if *pc as usize >= code_len || !is_start[*pc as usize] {
+                return Err(Error::BadCodeOffset { offset: *pc });
+            }
+            f.uninitialized_labels(|l| refs.push(l));
+        }
+
+        let mut ids = vec![u32::MAX; code_len + 1];
+        for l in refs {
+            if !is_start.get(l.0 as usize).copied().unwrap_or(false) {
+                return Err(Error::BadCodeOffset { offset: l.0 });
+            }
+            ids[l.0 as usize] = 0;
+        }
+        let mut count = 0;
+        for id in ids.iter_mut().filter(|id| **id == 0) {
+            *id = count;
+            count += 1;
+        }
+        Ok(LabelMap { ids, count })
+    }
+
+    fn at(&self, offset: u32) -> Option<Label> {
+        Some(self.ids[offset as usize])
+            .filter(|&id| id != u32::MAX)
+            .map(Label)
+    }
+
+    fn relabel(&self, l: &mut Label) {
+        l.0 = self.ids[l.0 as usize];
+    }
+}
+
 /// Limit on nesting of dynamic constants in bootstrap arguments.
 const MAX_DYNAMIC_DEPTH: u32 = 32;
 
@@ -82,7 +158,7 @@ impl<'a> ClassNode<'a> {
                             name: pool.class(c.u16()?)?,
                             outer_name: pool.opt_class(c.u16()?)?,
                             inner_name: pool.opt_utf8(c.u16()?)?,
-                            access: AccessFlags(c.u16()?),
+                            access: AccessFlags::from_bits_retain(c.u16()?),
                         });
                     }
                 }
@@ -312,69 +388,133 @@ impl<'a> Reader<'a, '_> {
         }
         let attrs = parse_attributes(&mut c)?;
 
-        // Pass 1: decode instructions with labels holding raw offsets.
-        let mut is_start = vec![false; code_len + 1];
-        is_start[code_len] = true;
-        let mut decoded: Vec<(u32, Insn<'a>)> = Vec::with_capacity(code_len / 2);
-        let mut bc = Cursor::new(bytecode);
-        while !bc.is_empty() {
-            let off = bc.pos();
-            is_start[off] = true;
-            let insn = self.decode_insn(&mut bc, off as u32, code_len)?;
-            decoded.push((off as u32, insn));
+        // Until labels are assigned, every `Label` holds a raw bytecode offset.
+        let (mut decoded, is_start) = self.decode_bytecode(bytecode)?;
+        let mut extras = self.code_attributes(&attrs, access, name, desc)?;
+
+        let labels = LabelMap::build(&is_start, &decoded, &try_catch_blocks, &extras)?;
+        for (_, insn) in &mut decoded {
+            insn.labels_mut(|l| labels.relabel(l));
+        }
+        for t in &mut try_catch_blocks {
+            labels.relabel(&mut t.start);
+            labels.relabel(&mut t.end);
+            labels.relabel(&mut t.handler);
+        }
+        for v in &mut extras.local_variables {
+            labels.relabel(&mut v.start);
+            labels.relabel(&mut v.end);
+        }
+        for (_, f) in &mut extras.frames {
+            f.uninitialized_labels_mut(|l| labels.relabel(l));
         }
 
-        let mut lines: Vec<(u32, u16)> = Vec::new();
-        let mut local_variables: Vec<LocalVariable<'a>> = Vec::new();
-        let mut frames: Vec<(u32, Frame<'a>)> = Vec::new();
-        let mut attributes = Vec::new();
-        for a in &attrs {
-            let mut ac = Cursor::with_base(a.data, a.offset);
+        // Interleave instructions with labels, line numbers and frames.
+        extras.lines.sort_by_key(|&(pc, _)| pc);
+        let mut lines = extras.lines.into_iter().peekable();
+        let mut frames = extras.frames.into_iter().peekable();
+        let mut insns = Vec::with_capacity(decoded.len() + labels.count as usize + 8);
+        let end = (code_len as u32, None);
+        for (off, insn) in decoded.into_iter().map(|(o, i)| (o, Some(i))).chain([end]) {
+            let label = labels.at(off);
+            if let Some(l) = label {
+                insns.push(Insn::Label(l));
+            }
+            while let Some((_, line)) = lines.next_if(|&(pc, _)| pc == off) {
+                let start = label.expect("every line number offset has a label");
+                insns.push(Insn::LineNumber { line, start });
+            }
+            while let Some((_, f)) = frames.next_if(|(pc, _)| *pc == off) {
+                insns.push(Insn::Frame(f));
+            }
+            insns.extend(insn);
+        }
+
+        Ok(Code {
+            max_stack,
+            max_locals,
+            insns,
+            try_catch_blocks,
+            local_variables: extras.local_variables,
+            attributes: extras.attributes,
+            next_label: labels.count,
+        })
+    }
+
+    /// Decodes all instructions; also returns which offsets start one
+    /// (including the end offset `code.len()`).
+    #[allow(clippy::type_complexity)]
+    fn decode_bytecode(&self, bytecode: &'a [u8]) -> Result<(Vec<(u32, Insn<'a>)>, Vec<bool>)> {
+        let mut is_start = vec![false; bytecode.len() + 1];
+        is_start[bytecode.len()] = true;
+        let mut decoded = Vec::with_capacity(bytecode.len() / 2);
+        let mut c = Cursor::new(bytecode);
+        while !c.is_empty() {
+            let off = c.pos();
+            is_start[off] = true;
+            decoded.push((
+                off as u32,
+                self.decode_insn(&mut c, off as u32, bytecode.len())?,
+            ));
+        }
+        Ok((decoded, is_start))
+    }
+
+    /// Parses the attributes nested in `Code`.
+    fn code_attributes(
+        &self,
+        attrs: &[RawAttribute<'a>],
+        access: AccessFlags,
+        name: &'a [u8],
+        desc: &'a [u8],
+    ) -> Result<CodeExtras<'a>> {
+        let p = self.pool;
+        let skip_debug = self.options.skip_debug;
+        let mut x = CodeExtras::default();
+        for a in attrs {
+            let mut c = Cursor::with_base(a.data, a.offset);
             match p.utf8_bytes(a.name_index)? {
-                b"LineNumberTable" if self.options.skip_debug => {}
+                b"LineNumberTable" | b"LocalVariableTable" | b"LocalVariableTypeTable"
+                    if skip_debug => {}
+                b"StackMapTable" if self.options.skip_frames => {}
                 b"LineNumberTable" => {
-                    let n = ac.u16()?;
-                    lines.reserve(n as usize);
+                    let n = c.u16()?;
+                    x.lines.reserve(n as usize);
                     for _ in 0..n {
-                        lines.push((ac.u16()? as u32, ac.u16()?));
+                        x.lines.push((c.u16()? as u32, c.u16()?));
                     }
                 }
-                b"LocalVariableTable" | b"LocalVariableTypeTable" if self.options.skip_debug => {}
                 b"LocalVariableTable" => {
-                    let n = ac.u16()?;
-                    for _ in 0..n {
-                        let start = ac.u16()? as u32;
-                        let len = ac.u16()? as u32;
-                        local_variables.push(LocalVariable {
-                            start: Label(start),
-                            end: Label(start + len),
-                            name: p.utf8(ac.u16()?)?,
-                            desc: p.utf8(ac.u16()?)?,
+                    for _ in 0..c.u16()? {
+                        let (start, end) = local_range(&mut c)?;
+                        x.local_variables.push(LocalVariable {
+                            start,
+                            end,
+                            name: p.utf8(c.u16()?)?,
+                            desc: p.utf8(c.u16()?)?,
                             signature: None,
-                            index: ac.u16()?,
+                            index: c.u16()?,
                         });
                     }
                 }
                 b"LocalVariableTypeTable" => {
-                    let n = ac.u16()?;
-                    for _ in 0..n {
-                        let start = ac.u16()? as u32;
-                        let len = ac.u16()? as u32;
-                        let name = p.utf8(ac.u16()?)?;
-                        let signature = p.utf8(ac.u16()?)?;
-                        let index = ac.u16()?;
-                        let matching = local_variables.iter_mut().find(|v| {
-                            v.start.0 == start
-                                && v.end.0 == start + len
-                                && v.index == index
+                    for _ in 0..c.u16()? {
+                        let (start, end) = local_range(&mut c)?;
+                        let name = p.utf8(c.u16()?)?;
+                        let signature = p.utf8(c.u16()?)?;
+                        let index = c.u16()?;
+                        let matching = x.local_variables.iter_mut().find(|v| {
+                            (v.start, v.end, v.index) == (start, end, index)
                                 && v.name == name
                                 && v.signature.is_none()
                         });
                         match matching {
                             Some(v) => v.signature = Some(signature),
-                            None => local_variables.push(LocalVariable {
-                                start: Label(start),
-                                end: Label(start + len),
+                            // A type entry without a plain entry: keep it
+                            // with an empty `desc`.
+                            None => x.local_variables.push(LocalVariable {
+                                start,
+                                end,
                                 name,
                                 desc: JStr::default(),
                                 signature: Some(signature),
@@ -383,123 +523,14 @@ impl<'a> Reader<'a, '_> {
                         }
                     }
                 }
-                b"StackMapTable" if self.options.skip_frames => {}
                 b"StackMapTable" => {
                     let initial = initial_locals(self.class_name, access, name, desc)?;
-                    frames = self.stack_map_table(&mut ac, initial)?;
+                    x.frames = self.stack_map_table(&mut c, initial)?;
                 }
-                _ => attributes.push(raw(p, a)?),
+                _ => x.attributes.push(raw(p, a)?),
             }
         }
-
-        // Pass 2: collect every referenced offset and assign label ids in
-        // offset order.
-        let mut target = vec![false; code_len + 1];
-        let mut mark = |l: Label| -> Result<()> {
-            let o = l.0 as usize;
-            if o > code_len || !is_start[o] {
-                return Err(Error::BadCodeOffset { offset: l.0 });
-            }
-            target[o] = true;
-            Ok(())
-        };
-        let mut err = Ok(());
-        let mut mark_ok = |l: Label| {
-            if err.is_ok() {
-                err = mark(l);
-            }
-        };
-        for (_, insn) in &decoded {
-            insn.labels(&mut mark_ok);
-        }
-        for t in &try_catch_blocks {
-            mark_ok(t.start);
-            mark_ok(t.end);
-            mark_ok(t.handler);
-        }
-        for v in &local_variables {
-            mark_ok(v.start);
-            mark_ok(v.end);
-        }
-        for &(pc, _) in &lines {
-            mark_ok(Label(pc));
-        }
-        for (off, f) in &frames {
-            if *off as usize >= code_len || !is_start[*off as usize] {
-                return Err(Error::BadCodeOffset { offset: *off });
-            }
-            Insn::Frame(f.clone()).labels(&mut mark_ok);
-        }
-        err?;
-
-        let mut ids = vec![u32::MAX; code_len + 1];
-        let mut next_label = 0u32;
-        for (o, &t) in target.iter().enumerate() {
-            if t {
-                ids[o] = next_label;
-                next_label += 1;
-            }
-        }
-        let relabel = |l: &mut Label| l.0 = ids[l.0 as usize];
-        for t in &mut try_catch_blocks {
-            relabel(&mut t.start);
-            relabel(&mut t.end);
-            relabel(&mut t.handler);
-        }
-        for v in &mut local_variables {
-            relabel(&mut v.start);
-            relabel(&mut v.end);
-        }
-
-        // Pass 3: merge instructions with labels, line numbers and frames.
-        lines.sort_by_key(|&(pc, _)| pc);
-        let mut lines = lines.into_iter().peekable();
-        let mut frames = frames.into_iter().peekable();
-        let mut insns = Vec::with_capacity(decoded.len() + next_label as usize + 8);
-        let mut emit_pseudo = |off: u32, insns: &mut Vec<Insn<'a>>| {
-            let id = ids[off as usize];
-            if id != u32::MAX {
-                insns.push(Insn::Label(Label(id)));
-            }
-            while let Some(&(pc, line)) = lines.peek() {
-                if pc != off {
-                    break;
-                }
-                insns.push(Insn::LineNumber {
-                    line,
-                    start: Label(id),
-                });
-                lines.next();
-            }
-            while let Some((pc, _)) = frames.peek() {
-                if *pc != off {
-                    break;
-                }
-                let (_, mut f) = frames.next().unwrap();
-                for v in f.locals.iter_mut().chain(f.stack.iter_mut()) {
-                    if let VType::Uninitialized(l) = v {
-                        relabel(l);
-                    }
-                }
-                insns.push(Insn::Frame(f));
-            }
-        };
-        for (off, mut insn) in decoded {
-            emit_pseudo(off, &mut insns);
-            insn.labels_mut(relabel);
-            insns.push(insn);
-        }
-        emit_pseudo(code_len as u32, &mut insns);
-
-        Ok(Code {
-            max_stack,
-            max_locals,
-            insns,
-            try_catch_blocks,
-            local_variables,
-            attributes,
-            next_label,
-        })
+        Ok(x)
     }
 
     fn decode_insn(&self, c: &mut Cursor<'a>, off: u32, code_len: usize) -> Result<Insn<'a>> {

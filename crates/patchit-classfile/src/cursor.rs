@@ -27,6 +27,12 @@ impl<'a> Cursor<'a> {
         self.pos
     }
 
+    /// Absolute offset in the class file (for error messages).
+    #[inline]
+    pub fn offset(&self) -> usize {
+        self.base + self.pos
+    }
+
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.pos >= self.data.len()

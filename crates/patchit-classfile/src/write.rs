@@ -582,54 +582,7 @@ impl<'n, 'a> ClassWriter<'n, 'a> {
             .map(|i| self.operand(i))
             .collect::<Result<Vec<u16>>>()?;
         let has_frames = insns.iter().any(|i| matches!(i, Insn::Frame(_)));
-
-        // Label id -> index of the element that places it.
-        let mut label_index: HashMap<Label, usize> = HashMap::new();
-        for (i, insn) in insns.iter().enumerate() {
-            if let Insn::Label(l) = insn {
-                label_index.insert(*l, i);
-            }
-        }
-        let index_of = |l: &Label| label_index.get(l).copied().ok_or(Error::UnplacedLabel(l.0));
-
-        // Lay out the code, widening jumps that don't fit until stable.
-        let mut wide = vec![false; insns.len()];
-        let mut offsets = vec![0u32; insns.len() + 1];
-        loop {
-            let mut pc = 0u32;
-            for (i, insn) in insns.iter().enumerate() {
-                offsets[i] = pc;
-                pc += insn_size(insn, operands[i], wide[i], pc)?;
-            }
-            offsets[insns.len()] = pc;
-            if pc > 65535 {
-                return Err(Error::CodeTooLarge);
-            }
-            let mut changed = false;
-            for (i, insn) in insns.iter().enumerate() {
-                if let Insn::Jump(op, target) = insn {
-                    if wide[i] {
-                        continue;
-                    }
-                    let delta = offsets[index_of(target)?] as i64 - offsets[i] as i64;
-                    if i16::try_from(delta).is_err() {
-                        if has_frames && op.is_conditional_jump() {
-                            return Err(Error::JumpTooFar);
-                        }
-                        wide[i] = true;
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let code_len = offsets[insns.len()];
-        if code_len == 0 {
-            return Err(Error::InvalidInstruction("empty method body"));
-        }
-        let label_pc = |l: &Label| index_of(l).map(|i| offsets[i]);
+        let layout = Layout::compute(insns, &operands, has_frames)?;
 
         let (max_stack, max_locals) = if self.options.compute_maxs {
             crate::maxs::compute_maxs(code, m.access, m.desc.as_bytes())?
@@ -638,118 +591,119 @@ impl<'n, 'a> ClassWriter<'n, 'a> {
         };
         put_u16(out, max_stack);
         put_u16(out, max_locals);
-        put_u32(out, code_len);
+        put_u32(out, layout.code_len());
         let start = out.len();
         for (i, insn) in insns.iter().enumerate() {
-            let pc = offsets[i];
-            emit(out, insn, operands[i], wide[i], pc, &label_pc)?;
-            debug_assert_eq!(out.len() - start, (offsets[i + 1]) as usize, "{insn:?}");
+            emit(
+                out,
+                insn,
+                operands[i],
+                layout.wide[i],
+                layout.offsets[i],
+                &layout,
+            )?;
+            debug_assert_eq!(
+                out.len() - start,
+                layout.offsets[i + 1] as usize,
+                "{insn:?}"
+            );
         }
 
         put_u16(out, len_u16(code.try_catch_blocks.len())?);
         for t in &code.try_catch_blocks {
-            put_u16(out, label_pc(&t.start)? as u16);
-            put_u16(out, label_pc(&t.end)? as u16);
-            put_u16(out, label_pc(&t.handler)? as u16);
+            put_u16(out, layout.pc(&t.start)? as u16);
+            put_u16(out, layout.pc(&t.end)? as u16);
+            put_u16(out, layout.pc(&t.handler)? as u16);
             put_u16(out, self.pool.opt_class(&t.catch_type)?);
         }
 
         let count_at = begin_count(out);
-        let mut n = 0u16;
-
-        let lines: Vec<(u16, u16)> = insns
-            .iter()
-            .filter_map(|i| match i {
-                Insn::LineNumber { line, start } => Some((*start, *line)),
-                _ => None,
-            })
-            .map(|(l, line)| Ok((label_pc(&l)? as u16, line)))
-            .collect::<Result<_>>()?;
-        if !lines.is_empty() {
-            self.attribute(out, b"LineNumberTable", |_, o| {
-                put_u16(o, len_u16(lines.len())?);
-                for (pc, line) in &lines {
-                    put_u16(o, *pc);
-                    put_u16(o, *line);
-                }
-                Ok(())
-            })?;
+        let mut n = self.line_number_table(out, insns, &layout)?;
+        n += self.local_variable_tables(out, &code.local_variables, &layout)?;
+        if has_frames {
+            self.stack_map_table(out, m, insns, &layout)?;
             n += 1;
         }
+        n += self.raw_attributes(out, &code.attributes)?;
+        patch_u16(out, count_at, n);
+        Ok(())
+    }
 
-        let vars = &code.local_variables;
-        for (name, typed) in [
-            (&b"LocalVariableTable"[..], false),
-            (&b"LocalVariableTypeTable"[..], true),
-        ] {
-            let entries: Vec<&LocalVariable<'_>> = vars
+    /// Writes `LineNumberTable` if there are line numbers; returns the
+    /// number of attributes written.
+    fn line_number_table(
+        &mut self,
+        out: &mut Vec<u8>,
+        insns: &[Insn<'_>],
+        layout: &Layout,
+    ) -> Result<u16> {
+        let lines = insns
+            .iter()
+            .filter_map(|i| match i {
+                Insn::LineNumber { line, start } => {
+                    Some(layout.pc(start).map(|pc| (pc as u16, *line)))
+                }
+                _ => None,
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if lines.is_empty() {
+            return Ok(0);
+        }
+        self.attribute(out, b"LineNumberTable", |_, o| {
+            put_u16(o, len_u16(lines.len())?);
+            for (pc, line) in lines {
+                put_u16(o, pc);
+                put_u16(o, line);
+            }
+            Ok(())
+        })?;
+        Ok(1)
+    }
+
+    /// Writes `LocalVariableTable` and `LocalVariableTypeTable`; returns the
+    /// number of attributes written.
+    fn local_variable_tables(
+        &mut self,
+        out: &mut Vec<u8>,
+        vars: &'n [LocalVariable<'a>],
+        layout: &Layout,
+    ) -> Result<u16> {
+        let mut n = 0;
+        for typed in [false, true] {
+            let entries: Vec<(&LocalVariable<'_>, &JStr<'_>)> = vars
                 .iter()
-                .filter(|v| {
-                    if typed {
-                        v.signature.is_some()
-                    } else {
-                        !v.desc.is_empty()
-                    }
+                .filter_map(|v| match typed {
+                    false => Some(&v.desc).filter(|d| !d.is_empty()).map(|d| (v, d)),
+                    true => v.signature.as_ref().map(|s| (v, s)),
                 })
                 .collect();
             if entries.is_empty() {
                 continue;
             }
+            let name: &'static [u8] = if typed {
+                b"LocalVariableTypeTable"
+            } else {
+                b"LocalVariableTable"
+            };
             self.attribute(out, name, |w, o| {
                 put_u16(o, len_u16(entries.len())?);
-                for v in entries {
-                    let s = label_pc(&v.start)?;
-                    let e = label_pc(&v.end)?;
-                    put_u16(o, s as u16);
-                    put_u16(o, e.saturating_sub(s) as u16);
+                for (v, ty) in entries {
+                    let start = layout.pc(&v.start)?;
+                    let end = layout.pc(&v.end)?;
+                    put_u16(o, start as u16);
+                    put_u16(o, end.saturating_sub(start) as u16);
                     put_u16(o, w.pool.utf8(&v.name)?);
-                    let t = if typed {
-                        v.signature.as_ref().unwrap()
-                    } else {
-                        &v.desc
-                    };
-                    put_u16(o, w.pool.utf8(t)?);
+                    put_u16(o, w.pool.utf8(ty)?);
                     put_u16(o, v.index);
                 }
                 Ok(())
             })?;
             n += 1;
         }
-
-        if has_frames {
-            let mut frames: Vec<(u32, &Frame<'_>)> = Vec::new();
-            for (i, insn) in insns.iter().enumerate() {
-                if let Insn::Frame(f) = insn {
-                    let pc = offsets[i];
-                    match frames.last_mut() {
-                        Some(last) if last.0 == pc => last.1 = f,
-                        _ => frames.push((pc, f)),
-                    }
-                }
-            }
-            let initial = initial_locals(
-                self.node.name.as_bytes(),
-                m.access,
-                m.name.as_bytes(),
-                m.desc.as_bytes(),
-            )?;
-            self.attribute(out, b"StackMapTable", |w, o| {
-                w.stack_map_table(o, &frames, initial, &label_pc)
-            })?;
-            n += 1;
-        }
-
-        n += self.raw_attributes(out, &code.attributes)?;
-        patch_u16(out, count_at, n);
-        Ok(())
+        Ok(n)
     }
 
-    fn vtype(
-        &mut self,
-        o: &mut Vec<u8>,
-        v: &'n VType<'a>,
-        label_pc: &impl Fn(&Label) -> Result<u32>,
-    ) -> Result<()> {
+    fn vtype(&mut self, o: &mut Vec<u8>, v: &'n VType<'a>, layout: &Layout) -> Result<()> {
         match v {
             VType::Top => o.push(0),
             VType::Integer => o.push(1),
@@ -764,22 +718,52 @@ impl<'n, 'a> ClassWriter<'n, 'a> {
             }
             VType::Uninitialized(l) => {
                 o.push(8);
-                put_u16(o, label_pc(l)? as u16);
+                put_u16(o, layout.pc(l)? as u16);
             }
         }
         Ok(())
     }
 
+    /// Writes `StackMapTable`, compressing the expanded frames against the
+    /// previous one. If several frames share an offset, the last one wins.
     fn stack_map_table(
+        &mut self,
+        out: &mut Vec<u8>,
+        m: &MethodNode<'_>,
+        insns: &'n [Insn<'a>],
+        layout: &Layout,
+    ) -> Result<()> {
+        let mut frames: Vec<(u32, &Frame<'_>)> = Vec::new();
+        for (i, insn) in insns.iter().enumerate() {
+            if let Insn::Frame(f) = insn {
+                let pc = layout.offsets[i];
+                match frames.last_mut() {
+                    Some(last) if last.0 == pc => last.1 = f,
+                    _ => frames.push((pc, f)),
+                }
+            }
+        }
+        let initial = initial_locals(
+            self.node.name.as_bytes(),
+            m.access,
+            m.name.as_bytes(),
+            m.desc.as_bytes(),
+        )?;
+        self.attribute(out, b"StackMapTable", |w, o| {
+            w.frames(o, &frames, &initial, layout)
+        })
+    }
+
+    fn frames(
         &mut self,
         o: &mut Vec<u8>,
         frames: &[(u32, &'n Frame<'a>)],
-        initial: Vec<VType<'_>>,
-        label_pc: &impl Fn(&Label) -> Result<u32>,
+        initial: &[VType<'_>],
+        layout: &Layout,
     ) -> Result<()> {
         put_u16(o, len_u16(frames.len())?);
         let mut prev_pc: i64 = -1;
-        let mut prev: &[VType<'_>] = &initial;
+        let mut prev = initial;
         for &(pc, f) in frames {
             let delta = (pc as i64 - prev_pc - 1) as u16;
             prev_pc = pc as i64;
@@ -799,7 +783,7 @@ impl<'n, 'a> ClassWriter<'n, 'a> {
                     o.push(247);
                     put_u16(o, delta);
                 }
-                self.vtype(o, &f.stack[0], label_pc)?;
+                self.vtype(o, &f.stack[0], layout)?;
             } else if f.stack.is_empty()
                 && locals.len() < prev.len()
                 && prev.len() - locals.len() <= 3
@@ -815,23 +799,100 @@ impl<'n, 'a> ClassWriter<'n, 'a> {
                 o.push((251 + (locals.len() - prev.len())) as u8);
                 put_u16(o, delta);
                 for v in &locals[prev.len()..] {
-                    self.vtype(o, v, label_pc)?;
+                    self.vtype(o, v, layout)?;
                 }
             } else {
                 o.push(255);
                 put_u16(o, delta);
                 put_u16(o, len_u16(locals.len())?);
                 for v in locals {
-                    self.vtype(o, v, label_pc)?;
+                    self.vtype(o, v, layout)?;
                 }
                 put_u16(o, len_u16(f.stack.len())?);
                 for v in &f.stack {
-                    self.vtype(o, v, label_pc)?;
+                    self.vtype(o, v, layout)?;
                 }
             }
             prev = locals;
         }
         Ok(())
+    }
+}
+
+/// Bytecode offsets of every element of an instruction list.
+struct Layout {
+    /// `offsets[i]` is the offset of element `i`; the last entry is the code length.
+    offsets: Vec<u32>,
+    /// Whether jump `i` needs the 32-bit (`goto_w`) form.
+    wide: Vec<bool>,
+    /// Index of the element that places each label.
+    labels: HashMap<Label, usize>,
+}
+
+impl Layout {
+    /// Assigns offsets, widening jumps that don't fit in 16 bits until the
+    /// layout is stable (widening only grows code, so this terminates).
+    fn compute(insns: &[Insn<'_>], operands: &[u16], has_frames: bool) -> Result<Self> {
+        let labels = insns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, insn)| match insn {
+                Insn::Label(l) => Some((*l, i)),
+                _ => None,
+            })
+            .collect();
+        let mut layout = Layout {
+            offsets: vec![0; insns.len() + 1],
+            wide: vec![false; insns.len()],
+            labels,
+        };
+        loop {
+            let mut pc = 0u32;
+            for (i, insn) in insns.iter().enumerate() {
+                layout.offsets[i] = pc;
+                pc += insn_size(insn, operands[i], layout.wide[i], pc)?;
+            }
+            layout.offsets[insns.len()] = pc;
+            if pc > 65535 {
+                return Err(Error::CodeTooLarge);
+            }
+            let mut changed = false;
+            for (i, insn) in insns.iter().enumerate() {
+                let Insn::Jump(op, target) = insn else {
+                    continue;
+                };
+                if layout.wide[i] {
+                    continue;
+                }
+                let delta = layout.pc(target)? as i64 - layout.offsets[i] as i64;
+                if i16::try_from(delta).is_err() {
+                    if has_frames && op.is_conditional_jump() {
+                        return Err(Error::JumpTooFar);
+                    }
+                    layout.wide[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if layout.code_len() == 0 {
+            return Err(Error::InvalidInstruction("empty method body"));
+        }
+        Ok(layout)
+    }
+
+    fn code_len(&self) -> u32 {
+        *self.offsets.last().unwrap()
+    }
+
+    /// Offset of a placed label.
+    fn pc(&self, l: &Label) -> Result<u32> {
+        self.labels
+            .get(l)
+            .map(|&i| self.offsets[i])
+            .ok_or(Error::UnplacedLabel(l.0))
     }
 }
 
@@ -929,9 +990,9 @@ fn emit(
     operand: u16,
     wide: bool,
     pc: u32,
-    label_pc: &impl Fn(&Label) -> Result<u32>,
+    layout: &Layout,
 ) -> Result<()> {
-    let rel = |l: &Label| -> Result<i32> { Ok(label_pc(l)? as i32 - pc as i32) };
+    let rel = |l: &Label| -> Result<i32> { Ok(layout.pc(l)? as i32 - pc as i32) };
     match insn {
         Insn::Label(_) | Insn::LineNumber { .. } | Insn::Frame(_) => {}
         Insn::Simple(op) => {

@@ -184,6 +184,27 @@ pub struct Frame<'a> {
     pub stack: Vec<VType<'a>>,
 }
 
+impl Frame<'_> {
+    /// Visits the labels of `uninitialized` entries.
+    pub fn uninitialized_labels(&self, mut f: impl FnMut(Label)) {
+        for v in self.locals.iter().chain(&self.stack) {
+            if let VType::Uninitialized(l) = v {
+                f(*l);
+            }
+        }
+    }
+
+    /// Like [`uninitialized_labels`](Self::uninitialized_labels), but allows
+    /// rewriting them.
+    pub fn uninitialized_labels_mut(&mut self, mut f: impl FnMut(&mut Label)) {
+        for v in self.locals.iter_mut().chain(&mut self.stack) {
+            if let VType::Uninitialized(l) = v {
+                f(l);
+            }
+        }
+    }
+}
+
 /// One element of a method's instruction list.
 ///
 /// Like ObjectWeb ASM's `AbstractInsnNode` hierarchy, the list contains
@@ -259,6 +280,36 @@ pub enum Insn<'a> {
     },
 }
 
+/// Shared body of [`Insn::labels`] and [`Insn::labels_mut`].
+macro_rules! for_each_label {
+    ($insn:expr, $f:expr, $iter:ident) => {{
+        let mut f = $f;
+        match $insn {
+            Insn::Label(l) | Insn::LineNumber { start: l, .. } | Insn::Jump(_, l) => f(l),
+            Insn::Frame(frame) => frame
+                .locals
+                .$iter()
+                .chain(frame.stack.$iter())
+                .for_each(|v| {
+                    if let VType::Uninitialized(l) = v {
+                        f(l)
+                    }
+                }),
+            Insn::TableSwitch {
+                default, targets, ..
+            } => {
+                f(default);
+                targets.$iter().for_each(f);
+            }
+            Insn::LookupSwitch { default, pairs } => {
+                f(default);
+                pairs.$iter().for_each(|(_, l)| f(l));
+            }
+            _ => {}
+        }
+    }};
+}
+
 impl<'a> Insn<'a> {
     /// The opcode of a real instruction, `None` for pseudo instructions.
     pub fn opcode(&self) -> Option<Opcode> {
@@ -290,54 +341,13 @@ impl<'a> Insn<'a> {
 
     /// Calls `f` on every label this element refers to (including the
     /// label placed by [`Insn::Label`]).
-    pub fn labels_mut(&mut self, mut f: impl FnMut(&mut Label)) {
-        match self {
-            Insn::Label(l) | Insn::LineNumber { start: l, .. } | Insn::Jump(_, l) => f(l),
-            Insn::Frame(frame) => {
-                for v in frame.locals.iter_mut().chain(frame.stack.iter_mut()) {
-                    if let VType::Uninitialized(l) = v {
-                        f(l);
-                    }
-                }
-            }
-            Insn::TableSwitch {
-                default, targets, ..
-            } => {
-                f(default);
-                targets.iter_mut().for_each(f);
-            }
-            Insn::LookupSwitch { default, pairs } => {
-                f(default);
-                pairs.iter_mut().for_each(|(_, l)| f(l));
-            }
-            _ => {}
-        }
+    pub fn labels(&self, mut f: impl FnMut(Label)) {
+        for_each_label!(self, |l: &Label| f(*l), iter);
     }
 
-    /// Visits every label this element refers to.
-    pub fn labels(&self, mut f: impl FnMut(Label)) {
-        // Cheap: labels are Copy; clone only the label-bearing variants.
-        match self {
-            Insn::Label(l) | Insn::LineNumber { start: l, .. } | Insn::Jump(_, l) => f(*l),
-            Insn::Frame(frame) => {
-                for v in frame.locals.iter().chain(frame.stack.iter()) {
-                    if let VType::Uninitialized(l) = v {
-                        f(*l);
-                    }
-                }
-            }
-            Insn::TableSwitch {
-                default, targets, ..
-            } => {
-                f(*default);
-                targets.iter().copied().for_each(f);
-            }
-            Insn::LookupSwitch { default, pairs } => {
-                f(*default);
-                pairs.iter().for_each(|(_, l)| f(*l));
-            }
-            _ => {}
-        }
+    /// Like [`labels`](Self::labels), but allows rewriting them.
+    pub fn labels_mut(&mut self, mut f: impl FnMut(&mut Label)) {
+        for_each_label!(self, |l: &mut Label| f(l), iter_mut);
     }
 }
 

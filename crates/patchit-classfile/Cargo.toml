@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bitflags = "2.9"
+thiserror = "2.0"
 
 [lints]
 workspace = true
