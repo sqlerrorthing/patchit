@@ -1,0 +1,299 @@
+//! Handlers: the code an injector calls from the patched method.
+//!
+//! An injector usually inserts a call to a *handler* — the body of a mixin
+//! method. Where that handler lives depends on the setup, not on the
+//! injector, so injectors only say *what* they want to call
+//! ([`Handler`] + descriptor) and get back a [`Callee`] to `invokestatic`:
+//!
+//! * [`Handler::Native`] — Rust code. The transformer declares a `static
+//!   native` method for it and reports it in
+//!   [`TransformOutput::natives`](crate::TransformOutput); whoever loads the
+//!   class binds it with JNI `RegisterNatives`. Where the native method is
+//!   declared is decided by [`NativePlacement`]:
+//!   * in the target class itself, when members may be added (the class is
+//!     being loaded for the first time, or a jar is patched);
+//!   * in a generated *bridge class* (`<target>$patchit$Bridge`) when the
+//!     class is already loaded and retransformation can only change method
+//!     bodies. The bridge is returned in
+//!     [`TransformOutput::extra_classes`](crate::TransformOutput) and must be
+//!     defined in the target's class loader before the patched code runs.
+//! * [`Handler::Static`] — an existing static method (Java code, a helper
+//!   in a runtime library, a method another injector generated).
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use patchit_classfile::{AccessFlags, ClassNode, CodeBuilder, Insn, JStr, MethodNode, Opcode};
+
+use crate::error::{ErrorKind, Result};
+use crate::transformer::GeneratedClass;
+
+/// Identifies a Rust handler. The runtime maps ids to function pointers;
+/// the jar patcher writes them into its native registration table. Any
+/// string unique within the program works, e.g. `"mymod::Hud::on_render"`.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HandlerId(Arc<str>);
+
+impl HandlerId {
+    pub fn new(id: impl AsRef<str>) -> Self {
+        HandlerId(Arc::from(id.as_ref()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for HandlerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl fmt::Display for HandlerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for HandlerId {
+    fn from(s: &str) -> Self {
+        HandlerId::new(s)
+    }
+}
+
+/// What an injector calls. See the [module docs](self).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Handler {
+    /// Rust code behind a generated `static native` method.
+    Native(HandlerId),
+    /// An existing static method. Its descriptor must equal the one the
+    /// injector requires.
+    Static {
+        owner: String,
+        name: String,
+        desc: String,
+        /// Whether `owner` is an interface.
+        interface: bool,
+    },
+}
+
+impl Handler {
+    pub fn native(id: impl AsRef<str>) -> Self {
+        Handler::Native(HandlerId::new(id))
+    }
+
+    pub fn static_method(owner: &str, name: &str, desc: &str) -> Self {
+        Handler::Static {
+            owner: owner.replace('.', "/"),
+            name: name.to_owned(),
+            desc: desc.to_owned(),
+            interface: false,
+        }
+    }
+}
+
+/// A resolved static method to call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Callee {
+    pub owner: String,
+    pub name: String,
+    pub desc: String,
+    pub interface: bool,
+}
+
+impl Callee {
+    /// Emits `invokestatic` of this method.
+    pub fn emit<'a>(&self, b: &mut CodeBuilder<'_, 'a>) {
+        b.emit(Insn::Method {
+            op: Opcode::Invokestatic,
+            owner: JStr::from(self.owner.clone()),
+            name: JStr::from(self.name.clone()),
+            desc: JStr::from(self.desc.clone()),
+            interface: self.interface,
+        });
+    }
+}
+
+/// Where native methods for [`Handler::Native`] are declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativePlacement {
+    /// In the target class when members may be added and the target is not
+    /// an interface, in the bridge class otherwise.
+    #[default]
+    Auto,
+    /// Always in the target class (fails when members may not be added).
+    Target,
+    /// Always in the bridge class.
+    Bridge,
+}
+
+/// A native method the loader of the class must bind (JNI
+/// `RegisterNatives`) to the Rust function behind `handler`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NativeMethod {
+    /// Internal name of the declaring class (the target or its bridge).
+    pub class: String,
+    pub name: String,
+    pub desc: String,
+    pub handler: HandlerId,
+}
+
+/// Collects native methods while one class is transformed.
+#[derive(Debug)]
+pub(crate) struct HandlerSink {
+    target: String,
+    in_target: bool,
+    bridge_name: String,
+    natives: Vec<NativeMethod>,
+    by_key: HashMap<(HandlerId, String), usize>,
+    used_names: HashSet<String>,
+}
+
+impl HandlerSink {
+    pub fn new(
+        class: &ClassNode<'_>,
+        placement: NativePlacement,
+        can_add_members: bool,
+        bridge_suffix: &str,
+    ) -> Self {
+        let is_interface = class.access.contains(AccessFlags::INTERFACE);
+        let in_target = match placement {
+            NativePlacement::Auto => can_add_members && !is_interface,
+            NativePlacement::Target => true,
+            NativePlacement::Bridge => false,
+        };
+        HandlerSink {
+            target: class.name.to_string(),
+            in_target,
+            bridge_name: format!("{}{}", class.name, bridge_suffix),
+            natives: Vec::new(),
+            by_key: HashMap::new(),
+            used_names: class.methods.iter().map(|m| m.name.to_string()).collect(),
+        }
+    }
+
+    pub fn resolve(
+        &mut self,
+        class: &mut ClassNode<'_>,
+        handler: &Handler,
+        desc: &str,
+    ) -> Result<Callee> {
+        match handler {
+            Handler::Static {
+                owner,
+                name,
+                desc: hdesc,
+                interface,
+            } => {
+                if hdesc != desc {
+                    return Err(ErrorKind::Unsupported(format!(
+                        "handler {owner}.{name}{hdesc} must have descriptor {desc}"
+                    ))
+                    .into());
+                }
+                Ok(Callee {
+                    owner: owner.clone(),
+                    name: name.clone(),
+                    desc: desc.to_owned(),
+                    interface: *interface,
+                })
+            }
+            Handler::Native(id) => {
+                let key = (id.clone(), desc.to_owned());
+                if let Some(&i) = self.by_key.get(&key) {
+                    return Ok(self.callee(i));
+                }
+                let name = self.unique_name(id);
+                let owner = if self.in_target {
+                    class.methods.push(MethodNode::new(
+                        AccessFlags::PRIVATE
+                            | AccessFlags::STATIC
+                            | AccessFlags::NATIVE
+                            | AccessFlags::SYNTHETIC,
+                        JStr::from(name.clone()),
+                        JStr::from(desc.to_owned()),
+                    ));
+                    self.target.clone()
+                } else {
+                    self.bridge_name.clone()
+                };
+                self.natives.push(NativeMethod {
+                    class: owner,
+                    name,
+                    desc: desc.to_owned(),
+                    handler: id.clone(),
+                });
+                self.by_key.insert(key, self.natives.len() - 1);
+                Ok(self.callee(self.natives.len() - 1))
+            }
+        }
+    }
+
+    fn callee(&self, i: usize) -> Callee {
+        let n = &self.natives[i];
+        Callee {
+            owner: n.class.clone(),
+            name: n.name.clone(),
+            desc: n.desc.clone(),
+            interface: false,
+        }
+    }
+
+    fn unique_name(&mut self, id: &HandlerId) -> String {
+        let base: String = std::iter::once("patchit$".to_owned())
+            .chain(id.as_str().chars().map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+                    c.to_string()
+                } else {
+                    "_".to_owned()
+                }
+            }))
+            .collect();
+        let mut name = base.clone();
+        let mut n = 1;
+        while !self.used_names.insert(name.clone()) {
+            name = format!("{base}${n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// The natives and, if any native went there, the bridge class.
+    pub fn finish(self, major_version: u16) -> Result<(Vec<NativeMethod>, Option<GeneratedClass>)> {
+        let in_bridge: Vec<_> = self
+            .natives
+            .iter()
+            .filter(|n| n.class == self.bridge_name)
+            .collect();
+        let bridge = if in_bridge.is_empty() {
+            None
+        } else {
+            let mut node = ClassNode::new(
+                JStr::from(self.bridge_name.clone()),
+                Some("java/lang/Object".into()),
+            );
+            node.major_version = major_version.max(49);
+            node.access = AccessFlags::PUBLIC
+                | AccessFlags::FINAL
+                | AccessFlags::SUPER
+                | AccessFlags::SYNTHETIC;
+            for n in in_bridge {
+                node.add_abstract_method(
+                    AccessFlags::PUBLIC
+                        | AccessFlags::STATIC
+                        | AccessFlags::NATIVE
+                        | AccessFlags::SYNTHETIC,
+                    JStr::from(n.name.clone()),
+                    JStr::from(n.desc.clone()),
+                );
+            }
+            Some(GeneratedClass {
+                name: self.bridge_name.clone(),
+                bytes: node.to_bytes()?,
+            })
+        };
+        Ok((self.natives, bridge))
+    }
+}

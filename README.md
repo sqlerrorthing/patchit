@@ -8,6 +8,7 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | Crate | What it does |
 |---|---|
 | [`patchit-classfile`](crates/patchit-classfile) | Zero-copy Java class file reader, ASM-style bytecode tree and writer |
+| [`patchit-inject`](crates/patchit-inject) | Injector core: injection points, injectors, the class transformer |
 
 ## `patchit-classfile`
 
@@ -127,4 +128,43 @@ need a JDK are skipped when neither `JAVA_HOME` nor `javac` on `PATH` is found.
 cargo run --release --example roundtrip -- <dir with .class files> [<out dir>] [--compute-maxs]
 cargo run --release --example recompute_frames -- <in dir> <out dir> [<classpath dir>...]
 cargo run --example dump -- Foo.class [method]
+```
+
+## `patchit-inject`
+
+The core of the injector, independent of how classes get patched (JVMTI
+agent at load time, retransformation, or a jar on disk): class bytes in,
+patched bytes out, plus extra classes to define and native methods to bind.
+
+| patchit | Mixin |
+|---|---|
+| `Patch` (targets, priority, injections) | a mixin class |
+| `Injection` (methods, `At`s, injector, `require`/`expect`/`allow`, `order`) | an `@Inject`/`@Redirect`/... handler |
+| `At` = `InjectionPoint` + slice, ordinal, shift | `@At` / `@Slice` |
+| `Injector` trait | `Injector` (`CallbackInjector`, ...) |
+| `Transformer::transform(bytes, &env)` | the mixin transformer |
+
+Injection points and injectors are open traits. Built in: points `HEAD`,
+`RETURN`, `TAIL`, `INVOKE`, `FIELD`, `NEW`, `CONSTANT`, `JUMP`, `OPCODE`;
+injectors `Inject` (cancellable for `void`), `ModifyReturnValue`,
+`Redirect`. Points can be registered by name in a `PointRegistry` so specs
+that arrive as data (`AtSpec`) can use them.
+
+Handlers are either existing static methods or Rust code
+(`Handler::Native(id)`): the transformer declares a `static native` method
+for it — in the target class when members may still be added, otherwise in a
+generated bridge class `<target>$patchit$Bridge` — and reports it in
+`TransformOutput::natives` for `RegisterNatives`.
+
+```rust
+let mut t = Transformer::new();
+t.add(Patch::new("mymod::GameMixin").target("demo/Game").inject(
+    Injection::new("on_tick", Inject::new(Handler::native("mymod::on_tick")).cancellable())
+        .method(MemberRef::parse("tick(I)V")?)
+        .at(At::head()),
+));
+// at load time: natives go into demo/Game itself
+let out = t.transform(&bytes, &TransformEnv::define(&hierarchy))?.unwrap();
+// already loaded: only bodies change, natives go into a bridge class
+let out = t.transform(&bytes, &TransformEnv::retransform(&hierarchy))?.unwrap();
 ```

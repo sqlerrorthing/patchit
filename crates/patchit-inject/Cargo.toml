@@ -1,0 +1,15 @@
+[package]
+name = "patchit-inject"
+description = "Mixin-style bytecode injection core: injection points, injectors and the class transformer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+patchit-classfile = { path = "../patchit-classfile" }
+thiserror = "2.0"
+
+[lints]
+workspace = true
