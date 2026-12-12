@@ -9,6 +9,8 @@ The repository is a Cargo workspace; crates live in `crates/`.
 |---|---|
 | [`patchit-classfile`](crates/patchit-classfile) | Zero-copy Java class file reader, ASM-style bytecode tree and writer |
 | [`patchit-inject`](crates/patchit-inject) | Injector core: injection points, injectors, the class transformer |
+| [`patchit`](crates/patchit) | The user API: `#[mixin]`/`#[mixin_impl]` macros, JNI trampolines, bindings (on top of the `jni` crate) |
+| [`patchit-macros`](crates/patchit-macros) | The proc macros behind `patchit` |
 
 ## `patchit-classfile`
 
@@ -172,3 +174,56 @@ let out = t.transform(&bytes, &TransformEnv::define(&hierarchy))?.unwrap();
 // already loaded: only bodies change, natives go into a bridge class
 let out = t.transform(&bytes, &TransformEnv::retransform(&hierarchy))?.unwrap();
 ```
+
+## `patchit`: mixins in Rust
+
+Mixins are a struct with `#[mixin]` and an impl block with `#[mixin_impl]`.
+Handlers are ordinary Rust functions; Java types are those of the
+[`jni`](https://crates.io/crates/jni) crate (0.22) plus bindings declared
+with `java_class!` (a thin layer over `jni::bind_java_type!`; bindings
+generated from a jar will expand to the same).
+
+```rust
+use patchit::prelude::*;
+
+patchit::java_class! {
+    pub Game => com.example.Game,
+    methods { fn helper(x: jint) -> jint },
+    fields { hp: jint },
+}
+
+#[mixin(target = Game)]
+struct GameMixin;
+
+#[mixin_impl]
+impl GameMixin {
+    // descriptor inferred: tick(I)V
+    #[inject(method = "tick", at = head, cancellable)]
+    fn on_tick(this: Game, env: &mut Env, n: i32, ci: &mut CallbackInfo) -> patchit::Result<()> {
+        if this.hp(env)? <= 0 { ci.cancel(env)?; }
+        Ok(())
+    }
+
+    #[modify_return_value(method = "damage")]
+    fn damage(original: i32) -> i32 { original / 2 }
+
+    #[redirect(method = "compute", at = invoke("Lcom/example/Game;helper(I)I"))]
+    fn helper(env: &mut Env, recv: Game, x: i32) -> patchit::Result<i32> {
+        Ok(recv.helper(env, x)? + 5)
+    }
+}
+
+let mut mixins = patchit::Mixins::new();
+mixins.add::<GameMixin>()?;
+// class load: mixins.transformer().transform(..), define the classes, then
+mixins.register_natives(env, &out.name, &class, &out.natives)?;
+```
+
+Each handler becomes an `Injection` plus an `extern "system"` trampoline
+that converts JNI values to the handler's types, catches panics and turns
+`Err` into a Java exception. Descriptors are computed from the Rust types,
+and `register_natives` refuses a native whose descriptor differs from its
+handler's, so a signature that does not fit the target is an error, not
+undefined behavior. `tests/e2e_*.rs` run every injector in a real JVM
+(`-Xverify:all -Xcheck:jni`), with natives in the target and in a bridge
+class.
