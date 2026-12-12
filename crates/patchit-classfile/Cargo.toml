@@ -1,0 +1,15 @@
+[package]
+name = "patchit-classfile"
+description = "Zero-copy Java class file reader and ASM-style bytecode tree with a writer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bitflags = "2.9"
+thiserror = "2.0"
+
+[lints]
+workspace = true
