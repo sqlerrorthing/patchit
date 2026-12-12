@@ -201,8 +201,8 @@ struct GameMixin;
 impl GameMixin {
     // descriptor inferred: tick(I)V
     #[inject(method = "tick", at = head, cancellable)]
-    fn on_tick(this: Game, env: &mut Env, n: i32, ci: &mut CallbackInfo) -> patchit::Result<()> {
-        if this.hp(env)? <= 0 { ci.cancel(env)?; }
+    fn on_tick(&self, env: &mut Env, n: i32, ci: &mut CallbackInfo) -> patchit::Result<()> {
+        if self.hp(env)? <= 0 { ci.cancel(env)?; }
         Ok(())
     }
 
@@ -221,6 +221,11 @@ mixins.add::<GameMixin>()?;
 // class load: mixins.transformer().transform(..), define the classes, then
 mixins.register_natives(env, &out.name, &class, &out.natives)?;
 ```
+
+`GameMixin` becomes `struct GameMixin<'local>(Game<'local>)`, a `jni`
+reference type that derefs to the target binding: handlers take the
+instance as `&self`, and `env.cast_local::<GameMixin>(..)`,
+`env.new_global_ref(&mixin)` etc. work as for any `jni` type.
 
 Each handler becomes an `Injection` plus an `extern "system"` trampoline
 that converts JNI values to the handler's types, catches panics and turns

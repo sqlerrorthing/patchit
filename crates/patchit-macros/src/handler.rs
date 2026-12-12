@@ -148,7 +148,8 @@ fn constant_at(kind: &Ident, value: Option<Expr>) -> syn::Result<AtExpr> {
 #[allow(clippy::large_enum_variant)]
 enum Role {
     Env,
-    This(Type),
+    /// `this: T` (`None`) or `self`/`&self` (the prefix to pass it with).
+    This(Type, Option<TokenStream>),
     /// `&mut CallbackInfo` (`None`) or `&mut CallbackInfoReturnable<T>`.
     Ci(Type, Option<Type>),
     /// `Operation<R>` (`#[wrap_operation]`), with `R`.
@@ -207,7 +208,7 @@ fn classify(arg: &syn::PatType) -> syn::Result<Role> {
         };
     }
     if name == "this" || name == "_this" {
-        return Ok(Role::This(ty.clone()));
+        return Ok(Role::This(ty.clone(), None));
     }
     if let Some(seg) = last_segment(ty) {
         if seg.ident == "Operation" {
@@ -216,6 +217,19 @@ fn classify(arg: &syn::PatType) -> syn::Result<Role> {
         }
     }
     Ok(Role::Value(ty.clone()))
+}
+
+/// Replaces all lifetimes with `'static`.
+pub fn static_lifetimes(ty: &Type) -> Type {
+    struct V;
+    impl VisitMut for V {
+        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
+            *l = syn::Lifetime::new("'static", l.span());
+        }
+    }
+    let mut ty = ty.clone();
+    V.visit_type_mut(&mut ty);
+    ty
 }
 
 /// Replaces named lifetimes with `'_`, for use in function bodies.
@@ -251,7 +265,7 @@ const FRAME_TYPES: &[&str] = &[
 /// Result<JString>` means `fn f<'local>(env: &mut Env<'local>) ->
 /// Result<JString<'local>>`. Other types (bindings) get it with `'_`:
 /// `Game<'_>`.
-fn elide_lifetimes(sig: &mut syn::Signature) {
+fn elide_lifetimes(sig: &mut syn::Signature, impl_local: bool) {
     if sig.generics.lifetimes().next().is_some() {
         return;
     }
@@ -298,7 +312,7 @@ fn elide_lifetimes(sig: &mut syn::Signature) {
     if let ReturnType::Type(_, ty) = &mut sig.output {
         v.visit_type_mut(ty);
     }
-    if v.1 {
+    if v.1 && !impl_local {
         sig.generics.params.insert(0, syn::parse_quote!(#lt));
     }
 }
@@ -350,17 +364,17 @@ struct Generated {
     build: TokenStream,
 }
 
-fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result<Generated> {
+fn expand_handler(
+    self_ty: &Type,
+    struct_name: &str,
+    impl_local: bool,
+    f: &mut ImplItemFn,
+    spec: Spec,
+) -> syn::Result<Generated> {
     let p = private();
     let fn_name = &f.sig.ident.clone();
     let kind = spec.kind;
-
-    if f.sig.receiver().is_some() {
-        return Err(syn::Error::new_spanned(
-            &f.sig,
-            "handlers take `this: Target` instead of `self`",
-        ));
-    }
+    let self_infer = infer_lifetimes(self_ty);
     if f.sig.asyncness.is_some() || f.sig.generics.type_params().count() > 0 {
         return Err(syn::Error::new_spanned(
             &f.sig,
@@ -368,15 +382,22 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
         ));
     }
 
-    elide_lifetimes(&mut f.sig);
+    elide_lifetimes(&mut f.sig, impl_local);
 
     // Classify parameters.
     let mut roles = Vec::new();
     for input in &f.sig.inputs {
-        let FnArg::Typed(pt) = input else {
-            unreachable!("receiver checked above")
-        };
-        roles.push(classify(pt)?);
+        match input {
+            FnArg::Receiver(r) => {
+                let prefix = match (&r.reference, &r.mutability) {
+                    (Some(_), Some(_)) => quote!(&mut),
+                    (Some(_), None) => quote!(&),
+                    (None, _) => quote!(),
+                };
+                roles.push(Role::This(self_ty.clone(), Some(prefix)));
+            }
+            FnArg::Typed(pt) => roles.push(classify(pt)?),
+        }
     }
     let count = |pred: fn(&Role) -> bool| roles.iter().filter(|r| pred(r)).count();
     if count(|r| matches!(r, Role::Env)) > 1 {
@@ -397,7 +418,13 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
             "only #[inject] handlers take a CallbackInfo",
         ));
     }
-    let this = roles.iter().position(|r| matches!(r, Role::This(_)));
+    let this = roles.iter().position(|r| matches!(r, Role::This(..)));
+    if count(|r| matches!(r, Role::This(..))) > 1 {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "`this` twice (`self` is already the target instance)",
+        ));
+    }
     if this.is_some() && kind == Kind::ModifyArg {
         return Err(syn::Error::new_spanned(
             &f.sig,
@@ -426,7 +453,7 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
         .collect();
     let ty_of = |i: usize| -> Type {
         match &roles[i] {
-            Role::This(t) | Role::Value(t) | Role::Ci(t, _) | Role::Op(t, _, _) => t.clone(),
+            Role::This(t, _) | Role::Value(t) | Role::Ci(t, _) | Role::Op(t, _, _) => t.clone(),
             Role::Env => unreachable!(),
         }
     };
@@ -495,12 +522,20 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
             };
         });
     }
+    // `this: T` must be the mixin's target binding.
+    if let Some(Role::This(t, None)) = this.map(|i| &roles[i]) {
+        let t = infer_lifetimes(t);
+        converts.push(quote! {
+            #p::same_type::<#t, <#self_infer as ::patchit::MixinHeader>::View<'_>>();
+        });
+    }
     let call_args = roles.iter().enumerate().map(|(i, r)| {
         let local = format_ident!("__a{}", i);
         match r {
             Role::Env => quote!(&mut *__env),
             Role::Ci(..) => quote!(&mut #local),
             Role::Op(_, _, true) => quote!(&#local),
+            Role::This(_, Some(prefix)) => quote!(#prefix #local),
             _ => quote!(#local),
         }
     });
@@ -513,15 +548,15 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
     let trampoline = quote_spanned! {f.sig.span()=>
         #[doc(hidden)]
         #[allow(non_snake_case, unused_mut, clippy::all)]
-        extern "system" fn #tramp<'local, #(#generics: ::core::marker::Copy + 'static,)* __R: ::core::marker::Copy + ::core::default::Default + 'static>(
-            mut __unowned: #p::EnvUnowned<'local>,
+        extern "system" fn #tramp<'__jni, #(#generics: ::core::marker::Copy + 'static,)* __R: ::core::marker::Copy + ::core::default::Default + 'static>(
+            mut __unowned: #p::EnvUnowned<'__jni>,
             _: #p::jclass,
             #(#raw_args: #generics,)*
         ) -> __R {
             __unowned
                 .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
                     #(#converts)*
-                    let __r: #ret_infer = #wrap(<#self_ty>::#fn_name(#(#call_args),*))?;
+                    let __r: #ret_infer = #wrap(<#self_infer>::#fn_name(#(#call_args),*))?;
                     ::core::result::Result::Ok(#p::cast(#p::IntoJni::into_abi(__r)))
                 })
                 .resolve::<#p::ThrowRuntimeExAndDefault>()
@@ -706,7 +741,7 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
     };
     let build = quote! {
         {
-            let __id = concat!(module_path!(), "::", stringify!(#self_ty), "::", #fn_name_str);
+            let __id = concat!(module_path!(), "::", #struct_name, "::", #fn_name_str);
             #op_check
             let __desc = #p::desc(&[#(#jni_descs),*], #ret_desc);
             // Safety: the trampoline implements a static native method with
@@ -716,7 +751,7 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
                 __b.native(
                     __id,
                     __desc,
-                    <#self_ty>::#tramp::<#(#jni_abis,)* #ret_abi> as *mut ::core::ffi::c_void,
+                    <#self_infer>::#tramp::<#(#jni_abis,)* #ret_abi> as *mut ::core::ffi::c_void,
                 )
             };
             let mut __inj = #p::Injection::new(#fn_name_str, #injector) #(#extra)*;
@@ -739,7 +774,30 @@ pub fn expand_impl(mut item: ItemImpl) -> syn::Result<TokenStream> {
             "#[mixin_impl] goes on an inherent impl block",
         ));
     }
+    // `impl PlayerMixin` -> `impl<'local> PlayerMixin<'local>`: the mixin
+    // struct carries the frame lifetime, which handlers share.
+    let mut impl_local = false;
+    if item.generics.params.is_empty() {
+        if let Type::Path(tp) = &mut *item.self_ty {
+            if let Some(seg) = tp.path.segments.last_mut() {
+                if seg.arguments.is_empty() {
+                    seg.arguments = PathArguments::AngleBracketed(syn::parse_quote!(<'local>));
+                    item.generics.params.push(syn::parse_quote!('local));
+                    impl_local = true;
+                }
+            }
+        }
+    }
     let self_ty = (*item.self_ty).clone();
+    let struct_name = match &self_ty {
+        Type::Path(tp) => tp
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
     let mut tramps = Vec::new();
     let mut builds = Vec::new();
     let mut errors: Option<syn::Error> = None;
@@ -762,7 +820,8 @@ pub fn expand_impl(mut item: ItemImpl) -> syn::Result<TokenStream> {
         }
         f.attrs = keep;
         let Some((kind, attr)) = found else { continue };
-        let res = parse_spec(kind, &attr).and_then(|spec| expand_handler(&self_ty, f, spec));
+        let res = parse_spec(kind, &attr)
+            .and_then(|spec| expand_handler(&self_ty, &struct_name, impl_local, f, spec));
         match res {
             Ok(g) => {
                 tramps.push(g.trampoline);

@@ -64,12 +64,15 @@ impl Parse for Target {
 struct MixinArgs {
     targets: Vec<Target>,
     priority: Option<LitInt>,
+    /// The type the mixin wraps, when it is not the single typed target.
+    view: Option<Type>,
 }
 
 impl Parse for MixinArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut targets = Vec::new();
         let mut priority = None;
+        let mut view = None;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
@@ -81,10 +84,13 @@ impl Parse for MixinArgs {
                     targets.extend(Punctuated::<Target, Token![,]>::parse_terminated(&content)?);
                 }
                 "priority" => priority = Some(input.parse()?),
+                "view" => view = Some(input.parse()?),
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
-                        format!("unknown key `{other}`; expected target, targets or priority"),
+                        format!(
+                            "unknown key `{other}`; expected target, targets, priority or view"
+                        ),
                     ));
                 }
             }
@@ -95,21 +101,94 @@ impl Parse for MixinArgs {
         if targets.is_empty() {
             return Err(input.error("a mixin needs `target = Class` or `targets = [..]`"));
         }
-        Ok(MixinArgs { targets, priority })
+        Ok(MixinArgs {
+            targets,
+            priority,
+            view,
+        })
     }
 }
 
+/// `Player` -> `Player<'local>` (the frame lifetime as first argument).
+fn with_local(ty: &Type) -> Type {
+    with_lifetime(ty, "'local")
+}
+
+fn with_lifetime(ty: &Type, lifetime: &str) -> Type {
+    let mut ty = ty.clone();
+    if let Type::Path(p) = &mut ty {
+        if let Some(seg) = p.path.segments.last_mut() {
+            let lt = syn::Lifetime::new(lifetime, proc_macro2::Span::call_site());
+            let lt: syn::GenericArgument = syn::parse_quote!(#lt);
+            match &mut seg.arguments {
+                syn::PathArguments::None => {
+                    seg.arguments = syn::PathArguments::AngleBracketed(syn::parse_quote!(<#lt>));
+                }
+                syn::PathArguments::AngleBracketed(a) => {
+                    let first_is_lt =
+                        matches!(a.args.first(), Some(syn::GenericArgument::Lifetime(_)));
+                    if first_is_lt {
+                        a.args[0] = lt;
+                    } else {
+                        a.args.insert(0, lt);
+                    }
+                }
+                syn::PathArguments::Parenthesized(_) => {}
+            }
+        }
+    }
+    ty
+}
+
 /// Declares a mixin: `#[mixin(target = Player)]`,
-/// `#[mixin(targets = [Player, "com/x/Npc"], priority = 900)]`.
+/// `#[mixin(targets = [Player, "com/x/Npc"], view = Entity, priority = 900)]`.
 ///
 /// A target is a binding type (from `java_class!` or generated bindings) or
 /// a class name (`com/x/Foo` or `com.x.Foo`).
+///
+/// The struct (a unit struct) becomes a typed view of the target instance:
+/// `struct PlayerMixin<'local>(Player<'local>)`, a `jni` reference type
+/// (`jni::refs::Reference`) that derefs to the target binding. Handlers
+/// take it as `&self`. The wrapped type is the target binding for a single
+/// typed target, `view = Type` if given (e.g. a common super class of
+/// several targets), and `JObject` otherwise.
 #[proc_macro_attribute]
 pub fn mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = syn::parse_macro_input!(attr as MixinArgs);
     let item = syn::parse_macro_input!(item as ItemStruct);
+    match expand_mixin(args, item) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> {
+    if !matches!(item.fields, syn::Fields::Unit) {
+        return Err(syn::Error::new_spanned(
+            &item.fields,
+            "a mixin is a unit struct (`struct PlayerMixin;`): it stands for the target \
+             instance. Keep mod state in Rust statics; #[unique]/#[shadow] fields come later",
+        ));
+    }
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &item.generics,
+            "a mixin takes no generics; it gets the JNI frame lifetime `'local`",
+        ));
+    }
     let name = &item.ident;
-    let (impl_g, ty_g, where_g) = item.generics.split_for_impl();
+    let vis = &item.vis;
+    let attrs = &item.attrs;
+
+    let view_raw: Type = match (&args.view, args.targets.as_slice()) {
+        (Some(v), _) => v.clone(),
+        (None, [Target::Ty(t)]) => (**t).clone(),
+        _ => syn::parse_quote!(::patchit::jni::objects::JObject),
+    };
+    let view = with_local(&view_raw);
+    let view_any = with_lifetime(&view_raw, "'any");
+    let view_static = handler::static_lifetimes(&view);
+
     let targets = args.targets.iter().map(|t| match t {
         Target::Ty(ty) => {
             let ty = handler::infer_lifetimes(ty);
@@ -121,18 +200,109 @@ pub fn mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
         Some(p) => quote!(#p),
         None => quote!(::patchit::inject::DEFAULT_PRIORITY),
     };
-    quote! {
-        #item
+    let jobject = quote!(::patchit::jni::objects::JObject);
+    let jni = quote!(::patchit::jni);
+    Ok(quote! {
+        #(#attrs)*
+        #[repr(transparent)]
+        #[derive(Default)]
+        #vis struct #name<'local>(#view);
 
-        impl #impl_g ::patchit::MixinHeader for #name #ty_g #where_g {
+        impl<'local> ::core::fmt::Debug for #name<'local> {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_tuple(stringify!(#name))
+                    .field(&#jni::refs::Reference::as_raw(&self.0))
+                    .finish()
+            }
+        }
+
+        impl<'local> ::core::ops::Deref for #name<'local> {
+            type Target = #view;
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl<'local> ::core::convert::AsRef<#name<'local>> for #name<'local> {
+            fn as_ref(&self) -> &Self {
+                self
+            }
+        }
+
+        impl<'local> ::core::convert::AsRef<#jobject<'local>> for #name<'local> {
+            fn as_ref(&self) -> &#jobject<'local> {
+                ::core::convert::AsRef::<#jobject<'local>>::as_ref(&self.0)
+            }
+        }
+
+        impl<'local> ::core::convert::From<#name<'local>> for #jobject<'local> {
+            fn from(m: #name<'local>) -> Self {
+                ::core::convert::Into::into(m.0)
+            }
+        }
+
+        impl<'local> #name<'local> {
+            /// The target instance as its binding type.
+            pub fn target(&self) -> &#view {
+                &self.0
+            }
+
+            /// Unwraps the target instance.
+            pub fn into_target(self) -> #view {
+                self.0
+            }
+        }
+
+        // Safety: a transparent wrapper of a reference type without Drop.
+        unsafe impl<'any> #jni::refs::Reference for #name<'any> {
+            type Kind<'local> = #name<'local>;
+            type GlobalKind = #name<'static>;
+
+            fn as_raw(&self) -> #jni::sys::jobject {
+                #jni::refs::Reference::as_raw(&self.0)
+            }
+
+            fn class_name() -> ::std::borrow::Cow<'static, #jni::strings::JNIStr> {
+                <#view_static as #jni::refs::Reference>::class_name()
+            }
+
+            fn lookup_class<'caller>(
+                env: &#jni::Env<'_>,
+                loader_context: &#jni::refs::LoaderContext,
+            ) -> #jni::errors::Result<
+                impl ::core::ops::Deref<Target = #jni::objects::Global<#jni::objects::JClass<'static>>>
+                    + 'caller,
+            > {
+                <#view_static as #jni::refs::Reference>::lookup_class(env, loader_context)
+            }
+        }
+
+        unsafe impl ::patchit::JavaType for #name<'_> {
+            const DESC: &'static str = <#view_static as ::patchit::JavaType>::DESC;
+            type Abi = ::patchit::RawRef;
+        }
+
+        unsafe impl<'local> ::patchit::FromJni<'local> for #name<'local> {
+            unsafe fn from_abi(env: &::patchit::Env<'local>, raw: ::patchit::RawRef) -> Self {
+                #name(unsafe { <#view as ::patchit::FromJni<'local>>::from_abi(env, raw) })
+            }
+        }
+
+        impl ::patchit::IntoJni for #name<'_> {
+            fn into_abi(self) -> ::patchit::RawRef {
+                ::patchit::IntoJni::into_abi(self.0)
+            }
+        }
+
+        impl<'local> ::patchit::MixinHeader for #name<'local> {
             const NAME: &'static str = concat!(module_path!(), "::", stringify!(#name));
             const PRIORITY: i32 = #priority;
+            type View<'any> = #view_any;
             fn targets() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#targets),*]
             }
         }
-    }
-    .into()
+    })
 }
 
 /// Turns the handler methods of a mixin's impl block into injections and

@@ -53,14 +53,15 @@ impl PlayerMixin {
     /// Halves all damage; cancels damage that would kill.
     /// `method = "damage"` + `amount: f32` selects `damage(F)V`.
     #[inject(method = "damage", at = head, cancellable)]
-    fn on_damage(this: Player, env: &mut Env, amount: f32, ci: &mut CallbackInfo) -> Result<()> {
-        let health = this.health(env)?;
+    /// `self` is the player: `PlayerMixin` wraps (and derefs to) `Player`.
+    fn on_damage(&self, env: &mut Env, amount: f32, ci: &mut CallbackInfo) -> Result<()> {
+        let health = self.health(env)?;
         if health - amount / 2.0 <= 0.0 {
             println!("  [rust] damage {amount} would kill: cancelled");
             ci.cancel(env)?;
         } else {
             println!("  [rust] damage {amount}: halved");
-            this.set_health(env, health + amount / 2.0)?;
+            self.set_health(env, health + amount / 2.0)?;
         }
         Ok(())
     }
@@ -184,12 +185,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     // Nothing else runs yet; java-locator reads JAVA_HOME.
     unsafe { std::env::set_var("JAVA_HOME", home) };
-    let vm = JavaVM::new(
-        InitArgsBuilder::new()
-            .version(JNIVersion::V1_8)
-            .option("-Xcheck:jni")
-            .build()?,
-    )?;
+    let vm = JavaVM::new(InitArgsBuilder::new().version(JNIVersion::V1_8).build()?)?;
 
     vm.attach_current_thread(|env| -> Result<()> {
         // 3. Define the runtime classes (CallbackInfo, Operation, ...) in

@@ -37,18 +37,21 @@ struct GameMixin;
 impl GameMixin {
     /// `tick(n)` with a negative `n` is cancelled; others also heal by 1.
     #[inject(method = "tick", at = head, cancellable)]
-    fn on_tick(this: Game, env: &mut Env, n: i32, ci: &mut CallbackInfo) -> Result<()> {
+    fn on_tick(&self, env: &mut Env, n: i32, ci: &mut CallbackInfo) -> Result<()> {
         if n < 0 {
             ci.cancel(env)?;
             return Ok(());
         }
-        let hp = this.hp(env)?;
-        this.set_hp(env, hp + 1)?;
+        // `self` derefs to the target binding.
+        let hp = self.hp(env)?;
+        self.set_hp(env, hp + 1)?;
         Ok(())
     }
 
     /// `damage(amount)` returns twice the remaining hp plus the ticks.
     /// `env` comes first here: the order of parameters in Rust is free.
+    /// `this: Game` works too (checked against the target at compile
+    /// time).
     #[modify_return_value(method = "damage")]
     fn double_hp(env: &mut Env, this: Game, original: i32, amount: i32) -> Result<i32> {
         assert_eq!(amount, 1);
@@ -68,7 +71,7 @@ impl GameMixin {
 
     /// Replaces the body of `title()`; the method is inferred from the name.
     #[overwrite]
-    fn title(_this: Game, env: &mut Env) -> Result<JString> {
+    fn title(&self, env: &mut Env) -> Result<JString> {
         Ok(env.new_string("Patched")?)
     }
 
@@ -96,13 +99,13 @@ impl GameMixin {
     /// `power(b)` inside `attack` runs with `b * 10`, plus 1000.
     #[wrap_operation(method = "attack", at = invoke("Le2e/Game;power(I)I"))]
     fn wrap_power(
+        &self,
         env: &mut Env,
-        this: Game,
         recv: Game,
         b: i32,
         original: Operation<i32>,
     ) -> Result<i32> {
-        assert!(env.is_same_object(&this, &recv)?);
+        assert!(env.is_same_object(self, &recv)?);
         Ok(original.call(env, (recv, b * 10))? + 1000)
     }
 
@@ -117,7 +120,7 @@ impl GameMixin {
 
     /// Errors become Java exceptions.
     #[inject(method = "fail", at = head)]
-    fn fail(_this: Game) -> Result<()> {
+    fn fail(&self) -> Result<()> {
         Err(patchit::Error::msg("handler failed"))
     }
 }
@@ -233,6 +236,14 @@ pub fn exercise(env: &mut Env, class: &jni::objects::JClass) -> Result<()> {
     game.set_hp(env, 101)?;
     env.call_method(&game, jni_str!("heal"), jni_sig!("()V"), &[])?;
     assert_eq!(game.hp(env)?, 101, "skipped");
+
+    // The mixin struct is a jni reference type: cast, global refs, deref
+    // to the target binding.
+    let local = env.new_local_ref(&game)?;
+    let m = env.cast_local::<GameMixin>(local)?;
+    let global: patchit::Global<GameMixin<'static>> = env.new_global_ref(&m)?;
+    assert_eq!(global.hp(env)?, m.target().hp(env)?);
+    assert!(env.is_same_object(&*global, &game)?);
 
     // Err -> RuntimeException
     let r = env.call_method(&game, jni_str!("fail"), jni_sig!("()I"), &[]);
