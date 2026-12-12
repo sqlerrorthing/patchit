@@ -144,11 +144,13 @@ impl PointRegistry {
         Self::default()
     }
 
-    /// A registry with the built-in points: `HEAD`, `RETURN`, `TAIL`,
-    /// `INVOKE`, `FIELD`, `NEW`, `CONSTANT`, `JUMP` and `OPCODE`.
+    /// A registry with the built-in points: `HEAD`, `CTOR_HEAD`, `RETURN`,
+    /// `TAIL`, `INVOKE`, `FIELD`, `NEW`, `CONSTANT`, `LOAD`, `STORE` (args
+    /// `index`, `type`), `JUMP` and `OPCODE`.
     pub fn with_builtins() -> Self {
         let mut r = Self::new();
         r.register("HEAD", |_| Ok(Arc::new(Head)));
+        r.register("CTOR_HEAD", |_| Ok(Arc::new(CtorHead)));
         r.register("RETURN", |_| Ok(Arc::new(Return)));
         r.register("TAIL", |_| Ok(Arc::new(Tail)));
         r.register("INVOKE", |s| {
@@ -194,6 +196,15 @@ impl PointRegistry {
             };
             Ok(Arc::new(ConstantPoint(v)))
         });
+        for (name, op) in [("LOAD", VarOp::Load), ("STORE", VarOp::Store)] {
+            r.register(name, move |s| {
+                Ok(Arc::new(VarAccess {
+                    op,
+                    index: s.parsed_arg("index")?,
+                    ty: s.args.get("type").cloned(),
+                }))
+            });
+        }
         r.register("JUMP", |s| Ok(Arc::new(jump(s.opcode)?)));
         r.register("OPCODE", |s| {
             let op = s.opcode.ok_or_else(|| s.bad("`opcode` is required"))?;

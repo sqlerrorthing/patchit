@@ -88,6 +88,7 @@ pub(crate) struct Shared {
     pub extra: Vec<GeneratedClass>,
     pub warnings: Vec<String>,
     pub can_add_members: bool,
+    pub runtime: std::collections::BTreeSet<String>,
 }
 
 /// What an [`Injector`] works with. See the [module docs](self).
@@ -177,6 +178,29 @@ impl<'c, 'a> InjectContext<'c, 'a> {
         self.code()
             .label_position(h.0)
             .expect("injection anchor was removed from the code")
+    }
+
+    /// Records that the patched class uses a runtime class (see
+    /// [`crate::runtime`]).
+    pub fn require_runtime(&mut self, name: &str) {
+        self.shared.runtime.insert(name.to_owned());
+    }
+
+    /// Replaces the whole method body with the code `body` emits: clears
+    /// instructions, exception handlers, local variable debug info and raw
+    /// `Code` attributes. Anchors of other injections into this method stay
+    /// at the start of the new body, so run overwrites first (lower
+    /// [`order`](crate::Injection::order)).
+    pub fn replace_body(&mut self, body: impl FnOnce(&mut CodeBuilder<'_, 'a>)) {
+        let anchors: Vec<Label> = self.anchors.labels.iter().copied().collect();
+        let code = self.code_mut();
+        code.insns
+            .retain(|i| matches!(i, Insn::Label(l) if anchors.contains(l)));
+        code.try_catch_blocks.clear();
+        code.local_variables.clear();
+        code.attributes.clear();
+        let mut b = code.builder();
+        body(&mut b);
     }
 
     /// Index in [`Code::insns`] of the target element of `h`.

@@ -46,6 +46,12 @@
 //! the transformer declares — in the target class when it may still get
 //! new members, otherwise in a generated bridge class. See [`handler`].
 //!
+//! # Runtime classes
+//!
+//! Some injectors need Java classes at run time, e.g. Mixin-style
+//! `CallbackInfo`. [`runtime`] generates them; a transformation lists the
+//! ones it needs in [`TransformOutput::runtime_classes`].
+//!
 //! # Example
 //!
 //! ```
@@ -90,6 +96,7 @@ mod member;
 mod patch;
 pub mod point;
 mod registry;
+pub mod runtime;
 mod transformer;
 
 pub use error::{Error, ErrorKind, Location, Result};

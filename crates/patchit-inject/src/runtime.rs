@@ -1,0 +1,223 @@
+//! Runtime classes that injected code may use.
+//!
+//! Some injections need a Java object at the call site, e.g. the
+//! `CallbackInfo` passed to an [`Inject`](crate::injectors::Inject) handler.
+//! Such classes are generated here and must be defined **once per JVM, in
+//! the bootstrap class loader** (JNI `DefineClass` with a `null` loader, or
+//! a jar on `-Xbootclasspath/a`), so every class loader sees the same copy.
+//! A transformation lists the ones the patched class needs in
+//! [`TransformOutput::runtime_classes`](crate::TransformOutput).
+//!
+//! The classes mirror Mixin's `CallbackInfo` and `CallbackInfoReturnable`:
+//!
+//! ```java
+//! public class CallbackInfo {
+//!     public CallbackInfo(String id, boolean cancellable);
+//!     public String getId();
+//!     public boolean isCancellable();
+//!     public boolean isCancelled();
+//!     public void cancel();          // IllegalStateException if not cancellable
+//! }
+//! public class CallbackInfoReturnable extends CallbackInfo {
+//!     public CallbackInfoReturnable(String id, boolean cancellable);
+//!     public CallbackInfoReturnable(String id, boolean cancellable, Object returnValue);
+//!     public Object getReturnValue();      // primitives are boxed
+//!     public void setReturnValue(Object v); // also cancels
+//! }
+//! ```
+
+use patchit_classfile::{AccessFlags as A, ClassBuilder, Hierarchy, java_version};
+
+use crate::transformer::GeneratedClass;
+
+/// Internal name of `CallbackInfo`.
+pub const CALLBACK_INFO: &str = "patchit/runtime/CallbackInfo";
+/// Internal name of `CallbackInfoReturnable`.
+pub const CALLBACK_INFO_RETURNABLE: &str = "patchit/runtime/CallbackInfoReturnable";
+
+const STRING: &str = "Ljava/lang/String;";
+const OBJECT: &str = "Ljava/lang/Object;";
+
+/// Generates the class with this internal name, if it is a runtime class.
+pub fn class(name: &str) -> Option<GeneratedClass> {
+    let bytes = match name {
+        CALLBACK_INFO => callback_info(),
+        CALLBACK_INFO_RETURNABLE => callback_info_returnable(),
+        _ => return None,
+    };
+    Some(GeneratedClass {
+        name: name.to_owned(),
+        bytes,
+    })
+}
+
+/// All runtime classes, super classes first.
+pub fn all() -> Vec<GeneratedClass> {
+    [CALLBACK_INFO, CALLBACK_INFO_RETURNABLE]
+        .into_iter()
+        .filter_map(class)
+        .collect()
+}
+
+fn callback_info() -> Vec<u8> {
+    let ci = CALLBACK_INFO;
+    ClassBuilder::new(ci)
+        .version(java_version::V1_8)
+        .field(A::PRIVATE | A::FINAL, "id", STRING)
+        .field(A::PRIVATE | A::FINAL, "cancellable", "Z")
+        .field(A::PRIVATE, "cancelled", "Z")
+        .method(A::PUBLIC, "<init>", "(Ljava/lang/String;Z)V", |c| {
+            c.aload(0)
+                .invokespecial("java/lang/Object", "<init>", "()V")
+                .aload(0)
+                .aload(1)
+                .putfield(ci, "id", STRING)
+                .aload(0)
+                .iload(2)
+                .putfield(ci, "cancellable", "Z")
+                .return_();
+        })
+        .method(A::PUBLIC, "getId", "()Ljava/lang/String;", |c| {
+            c.aload(0).getfield(ci, "id", STRING).areturn();
+        })
+        .method(A::PUBLIC, "isCancellable", "()Z", |c| {
+            c.aload(0).getfield(ci, "cancellable", "Z").ireturn();
+        })
+        .method(A::PUBLIC, "isCancelled", "()Z", |c| {
+            c.aload(0).getfield(ci, "cancelled", "Z").ireturn();
+        })
+        .method(A::PUBLIC, "cancel", "()V", |c| {
+            let ok = c.new_label();
+            c.aload(0).getfield(ci, "cancellable", "Z").ifne(ok);
+            c.new_("java/lang/IllegalStateException")
+                .dup()
+                .ldc("injection is not cancellable")
+                .invokespecial(
+                    "java/lang/IllegalStateException",
+                    "<init>",
+                    "(Ljava/lang/String;)V",
+                )
+                .athrow();
+            c.place(ok)
+                .aload(0)
+                .iconst(1)
+                .putfield(ci, "cancelled", "Z")
+                .return_();
+        })
+        .to_bytes(&Hierarchy::new())
+        .expect("CallbackInfo is valid")
+}
+
+fn callback_info_returnable() -> Vec<u8> {
+    let cir = CALLBACK_INFO_RETURNABLE;
+    ClassBuilder::new(cir)
+        .version(java_version::V1_8)
+        .super_class(CALLBACK_INFO)
+        .field(A::PRIVATE, "returnValue", OBJECT)
+        .method(A::PUBLIC, "<init>", "(Ljava/lang/String;Z)V", |c| {
+            c.aload(0)
+                .aload(1)
+                .iload(2)
+                .invokespecial(CALLBACK_INFO, "<init>", "(Ljava/lang/String;Z)V")
+                .return_();
+        })
+        .method(
+            A::PUBLIC,
+            "<init>",
+            "(Ljava/lang/String;ZLjava/lang/Object;)V",
+            |c| {
+                c.aload(0)
+                    .aload(1)
+                    .iload(2)
+                    .invokespecial(CALLBACK_INFO, "<init>", "(Ljava/lang/String;Z)V")
+                    .aload(0)
+                    .aload(3)
+                    .putfield(cir, "returnValue", OBJECT)
+                    .return_();
+            },
+        )
+        .method(A::PUBLIC, "getReturnValue", "()Ljava/lang/Object;", |c| {
+            c.aload(0).getfield(cir, "returnValue", OBJECT).areturn();
+        })
+        .method(A::PUBLIC, "setReturnValue", "(Ljava/lang/Object;)V", |c| {
+            c.aload(0)
+                .invokevirtual(cir, "cancel", "()V")
+                .aload(0)
+                .aload(1)
+                .putfield(cir, "returnValue", OBJECT)
+                .return_();
+        })
+        .to_bytes(&Hierarchy::new())
+        .expect("CallbackInfoReturnable is valid")
+}
+
+/// Boxing and unboxing of values of a field type, for passing them as
+/// `Object`.
+pub(crate) mod boxing {
+    use patchit_classfile::{CodeBuilder, Insn, JStr, Opcode};
+
+    /// `(wrapper, valueOf descriptor, unboxing method, its descriptor)`.
+    fn wrapper(desc: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+        Some(match desc {
+            "Z" => (
+                "java/lang/Boolean",
+                "(Z)Ljava/lang/Boolean;",
+                "booleanValue",
+                "()Z",
+            ),
+            "B" => ("java/lang/Byte", "(B)Ljava/lang/Byte;", "byteValue", "()B"),
+            "C" => (
+                "java/lang/Character",
+                "(C)Ljava/lang/Character;",
+                "charValue",
+                "()C",
+            ),
+            "S" => (
+                "java/lang/Short",
+                "(S)Ljava/lang/Short;",
+                "shortValue",
+                "()S",
+            ),
+            "I" => (
+                "java/lang/Integer",
+                "(I)Ljava/lang/Integer;",
+                "intValue",
+                "()I",
+            ),
+            "J" => ("java/lang/Long", "(J)Ljava/lang/Long;", "longValue", "()J"),
+            "F" => (
+                "java/lang/Float",
+                "(F)Ljava/lang/Float;",
+                "floatValue",
+                "()F",
+            ),
+            "D" => (
+                "java/lang/Double",
+                "(D)Ljava/lang/Double;",
+                "doubleValue",
+                "()D",
+            ),
+            _ => return None,
+        })
+    }
+
+    /// Value of type `desc` on the stack -> an `Object`.
+    pub fn box_value(b: &mut CodeBuilder<'_, '_>, desc: &str) {
+        if let Some((w, value_of, _, _)) = wrapper(desc) {
+            b.invokestatic(w, "valueOf", value_of);
+        }
+    }
+
+    /// An `Object` on the stack -> a value of type `desc`.
+    pub fn unbox_value(b: &mut CodeBuilder<'_, '_>, desc: &str) {
+        if let Some((w, _, m, mdesc)) = wrapper(desc) {
+            b.checkcast(w).invokevirtual(w, m, mdesc);
+        } else if desc != "Ljava/lang/Object;" {
+            let ty = desc
+                .strip_prefix('L')
+                .and_then(|d| d.strip_suffix(';'))
+                .unwrap_or(desc);
+            b.emit(Insn::Type(Opcode::Checkcast, JStr::from(ty.to_owned())));
+        }
+    }
+}
