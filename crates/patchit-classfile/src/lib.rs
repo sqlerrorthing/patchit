@@ -12,6 +12,11 @@
 //!   written back with [`ClassNode::to_bytes`]. All names, descriptors and
 //!   string constants are [`JStr`]s that borrow the input buffer.
 //!
+//! New classes and code are generated with [`ClassBuilder`] and
+//! [`CodeBuilder`]; stack map frames, `max_stack` and `max_locals` are
+//! computed from scratch by [`ClassNode::compute_frames`] or
+//! [`WriteOptions::frames`], given a [`ClassHierarchy`].
+//!
 //! ```no_run
 //! use patchit_classfile::{ClassNode, Insn, Opcode};
 //!
@@ -33,9 +38,12 @@
 //! ```
 
 mod access;
+mod build;
 mod cursor;
 pub mod descriptor;
 mod error;
+mod frames;
+pub mod hierarchy;
 pub mod jstr;
 mod maxs;
 pub mod opcode;
@@ -46,7 +54,10 @@ mod tree;
 mod write;
 
 pub use access::AccessFlags;
+pub use build::{ClassBuilder, CodeBuilder, java_version};
 pub use error::{Error, Result};
+pub use frames::compute_frames;
+pub use hierarchy::{ClassHierarchy, ClassHierarchyExt, Hierarchy};
 pub use jstr::JStr;
 pub use maxs::compute_maxs;
 pub use opcode::Opcode;

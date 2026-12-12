@@ -55,21 +55,76 @@ What the writer does:
   `if<!cond> +8; goto_w`);
 * re-encodes stack map frames from their expanded form into the compact
   `StackMapTable` encoding;
-* optionally recomputes `max_stack`/`max_locals` (`WriteOptions::compute_maxs`
-  or `MethodNode::compute_maxs`).
+* optionally recomputes `max_stack`/`max_locals` (`WriteOptions::maxs()`
+  or `MethodNode::compute_maxs`);
+* optionally computes stack map frames, `max_stack` and `max_locals` from
+  scratch, like ASM's `COMPUTE_FRAMES` (`WriteOptions::frames(&hierarchy)` or
+  `ClassNode::compute_frames`). Unreachable code is dropped, and conditional
+  jumps that might not fit 16 bits are rewritten through `goto_w` first.
 
-Not done yet: computing stack map frames from scratch (ASM's
-`COMPUTE_FRAMES`, needs a class hierarchy), a structured model for
-annotations, and remapping bytecode offsets inside raw `Code` attributes such
-as type annotations.
+### Generating code
+
+`ClassBuilder` builds a class fluently, and `CodeBuilder` emits instructions
+with one method per JVM mnemonic (`return_`/`new_` where they clash with Rust
+keywords). Constants pick the shortest form (`iconst(7)` → `bipush 7`),
+labels are created with `new_label()` and placed with `place()`, and there are
+helpers for the usual shapes: `try_block`, `new_object`, `load_args`,
+`return_value`, `new_local`. Frames and maxs are never written by hand.
+
+```rust
+use patchit_classfile::{AccessFlags as A, ClassBuilder, Hierarchy, java_version};
+
+let bytes = ClassBuilder::new("demo/Counter")
+    .version(java_version::V17)
+    .default_constructor()
+    // static long sum(int n) { long s = 0; for (int i = 1; i <= n; i++) s += i; return s; }
+    .method(A::PUBLIC | A::STATIC, "sum", "(I)J", |c| {
+        let (s, i) = (c.new_local("J"), c.new_local("I"));
+        let (head, done) = (c.new_label(), c.new_label());
+        c.lconst(0).lstore(s).iconst(1).istore(i);
+        c.place(head).iload(i).iload(0).if_icmpgt(done);
+        c.lload(s).iload(i).i2l().ladd().lstore(s).iinc(i, 1).goto(head);
+        c.place(done).lload(s).lreturn();
+    })
+    .to_bytes(&Hierarchy::new())?;
+```
+
+The same `CodeBuilder` inserts into existing code, which is how injection
+works:
+
+```rust
+let code = class.method_mut("compute", "(I)I").unwrap().code.as_mut().unwrap();
+let mut b = code.builder_at(0);           // at the head of the method
+let go_on = b.new_label();
+b.iload(0).iconst(42).if_icmpne(go_on).iconst(-1).ireturn().place(go_on);
+let bytes = class.to_bytes_with(WriteOptions::frames(&hierarchy))?;
+```
+
+### Class hierarchy
+
+When two paths meet with different classes in one slot, the frame needs their
+common super class, which the class file alone doesn't say. A
+`ClassHierarchy` answers "what is the super class of X and is it an
+interface". Provided: `Hierarchy` (a map; fill it by hand or from
+`ClassNode`s / class file bytes), `hierarchy::from_fn` (a closure, e.g. one
+that asks the running JVM through JNI), `NoHierarchy`, and `a.or(b)` to chain
+them. The class being written is added automatically. An unknown class is an
+error (`Error::UnknownClass`), never a silent guess.
+
+Not done yet: a structured model for annotations, remapping bytecode offsets
+inside raw `Code` attributes such as type annotations, and `jsr`/`ret` with
+computed frames (they are forbidden in class files that have frames anyway).
 
 ### Tests
 
-`cargo test` round-trips every class of the JDK's `java.base` and runs
-rewritten and patched classes on a real JVM with `-Xverify:all`. Tests that
+`cargo test` round-trips every class of the JDK's `java.base`, recomputes
+the frames of all of them from scratch and checks them with the JDK's own
+verifier (`jdk.internal.classfile`, JDK 21+), and runs generated, rewritten
+and patched classes on a real JVM with `-Xverify:all`. Tests that
 need a JDK are skipped when neither `JAVA_HOME` nor `javac` on `PATH` is found.
 
 ```text
 cargo run --release --example roundtrip -- <dir with .class files> [<out dir>] [--compute-maxs]
+cargo run --release --example recompute_frames -- <in dir> <out dir> [<classpath dir>...]
 cargo run --example dump -- Foo.class [method]
 ```

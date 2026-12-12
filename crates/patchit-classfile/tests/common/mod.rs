@@ -89,3 +89,38 @@ pub fn compile_fixture(home: &Path, file: &str, dir_name: &str) -> PathBuf {
     run(c);
     out
 }
+
+/// Extracts `java.base` with `jimage` (once per test binary run).
+pub fn java_base_dir(home: &Path) -> Option<PathBuf> {
+    let modules = home.join("lib/modules");
+    if !modules.exists() || !home.join("bin/jimage").exists() {
+        eprintln!("skipping: no jimage");
+        return None;
+    }
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    Some(
+        DIR.get_or_init(|| {
+            let dir = scratch_dir(&format!("java-base-{}", std::process::id()));
+            let mut c = tool(home, "jimage");
+            c.arg("extract")
+                .arg("--include")
+                .arg("regex:/java.base/.*\\.class")
+                .arg("--dir")
+                .arg(&dir)
+                .arg(&modules);
+            run(c);
+            dir
+        })
+        .clone(),
+    )
+}
+
+/// A class hierarchy with every class of `java.base`.
+pub fn java_base_hierarchy(home: &Path) -> Option<patchit_classfile::Hierarchy> {
+    let dir = java_base_dir(home)?;
+    let mut h = patchit_classfile::Hierarchy::new();
+    for f in class_files(&dir) {
+        h.add_bytes(&std::fs::read(f).unwrap()).unwrap();
+    }
+    Some(h)
+}

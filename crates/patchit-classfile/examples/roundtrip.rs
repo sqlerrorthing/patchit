@@ -37,7 +37,10 @@ fn main() {
     let mut files = Vec::new();
     walk(&input, &mut files);
     files.sort();
-    let options = WriteOptions { compute_maxs };
+    let options = WriteOptions {
+        compute_maxs,
+        ..Default::default()
+    };
 
     let start = Instant::now();
     let (mut ok, mut failed, mut bytes_in) = (0usize, 0usize, 0usize);

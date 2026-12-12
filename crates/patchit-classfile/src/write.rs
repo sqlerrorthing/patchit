@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::cursor::Cursor;
 use crate::descriptor::method_sizes;
 use crate::error::{Error, Result};
+use crate::hierarchy::ClassHierarchy;
 use crate::jstr::JStr;
 use crate::opcode::Opcode;
 use crate::pool::{ConstantPool, PoolEntry, tag};
@@ -12,11 +13,43 @@ use crate::read::initial_locals;
 use crate::tree::*;
 
 /// Options for [`ClassNode::to_bytes_with`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WriteOptions {
+#[derive(Clone, Copy, Default)]
+pub struct WriteOptions<'h> {
     /// Recompute `max_stack` and `max_locals` of every method instead of
     /// using the values stored in [`Code`].
     pub compute_maxs: bool,
+    /// Recompute stack map frames and maxs of every method from scratch
+    /// (ASM's `COMPUTE_FRAMES`), using this class hierarchy to merge
+    /// reference types. The node itself is not modified; see
+    /// [`ClassNode::compute_frames`] for the in-place variant.
+    pub compute_frames: Option<&'h dyn ClassHierarchy>,
+}
+
+impl<'h> WriteOptions<'h> {
+    /// Recompute `max_stack` and `max_locals` only.
+    pub fn maxs() -> Self {
+        WriteOptions {
+            compute_maxs: true,
+            compute_frames: None,
+        }
+    }
+
+    /// Recompute frames, `max_stack` and `max_locals`.
+    pub fn frames(hierarchy: &'h dyn ClassHierarchy) -> Self {
+        WriteOptions {
+            compute_maxs: true,
+            compute_frames: Some(hierarchy),
+        }
+    }
+}
+
+impl std::fmt::Debug for WriteOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteOptions")
+            .field("compute_maxs", &self.compute_maxs)
+            .field("compute_frames", &self.compute_frames.is_some())
+            .finish()
+    }
 }
 
 impl ClassNode<'_> {
@@ -26,7 +59,12 @@ impl ClassNode<'_> {
     }
 
     /// Serializes the class.
-    pub fn to_bytes_with(&self, options: WriteOptions) -> Result<Vec<u8>> {
+    pub fn to_bytes_with(&self, options: WriteOptions<'_>) -> Result<Vec<u8>> {
+        if let Some(h) = options.compute_frames {
+            let mut copy = self.clone();
+            copy.compute_frames(h)?;
+            return ClassWriter::new(&copy, WriteOptions::default())?.write();
+        }
         ClassWriter::new(self, options)?.write()
     }
 }
@@ -267,7 +305,7 @@ impl BootstrapBuilder {
 
 struct ClassWriter<'n, 'a> {
     node: &'n ClassNode<'a>,
-    options: WriteOptions,
+    options: WriteOptions<'static>,
     pool: PoolBuilder<'n>,
     bsm: BootstrapBuilder,
 }
@@ -296,7 +334,11 @@ fn len_u16(n: usize) -> Result<u16> {
 }
 
 impl<'n, 'a> ClassWriter<'n, 'a> {
-    fn new(node: &'n ClassNode<'a>, options: WriteOptions) -> Result<Self> {
+    fn new(node: &'n ClassNode<'a>, options: WriteOptions<'_>) -> Result<Self> {
+        let options = WriteOptions {
+            compute_maxs: options.compute_maxs,
+            compute_frames: None,
+        };
         Ok(ClassWriter {
             node,
             options,
@@ -928,7 +970,7 @@ fn switch_padding(pc: u32) -> u32 {
     (4 - (pc + 1) % 4) % 4
 }
 
-fn insn_size(insn: &Insn<'_>, operand: u16, wide: bool, pc: u32) -> Result<u32> {
+pub(crate) fn insn_size(insn: &Insn<'_>, operand: u16, wide: bool, pc: u32) -> Result<u32> {
     Ok(match insn {
         Insn::Label(_) | Insn::LineNumber { .. } | Insn::Frame(_) => 0,
         Insn::Simple(_) => 1,
