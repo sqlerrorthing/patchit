@@ -25,3 +25,5 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
       - run: cargo test --doc
+      # The example with its other mapping set.
+      - run: cargo test -p patchit-mapped-example --no-default-features --features mojmap

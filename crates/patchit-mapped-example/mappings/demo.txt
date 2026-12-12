@@ -1,0 +1,12 @@
+# ProGuard format, as Mojang publishes its mappings.
+net.demo.Game -> a:
+    int hp -> a
+    java.lang.String log -> b
+    1:1:void tick(int) -> a
+    2:2:int score() -> a
+    3:3:int attack(net.demo.Player) -> a
+    4:4:net.demo.Game create() -> b
+net.demo.Player -> b:
+    int health -> a
+    5:5:int getHealth() -> a
+    6:6:java.lang.String getName() -> b

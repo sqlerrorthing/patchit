@@ -33,6 +33,7 @@
 
 mod at;
 mod handler;
+mod remap;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -189,13 +190,40 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
     let view_any = with_lifetime(&view_raw, "'any");
     let view_static = handler::static_lifetimes(&view);
 
-    let targets = args.targets.iter().map(|t| match t {
-        Target::Ty(ty) => {
-            let ty = handler::infer_lifetimes(ty);
-            quote!(<#ty as ::patchit::JavaClass>::INTERNAL_NAME)
+    // Class names given as strings are named names: replace them with
+    // runtime names now, and take their member tables from the mappings.
+    let mut targets = Vec::new();
+    let mut target_names = Vec::new();
+    for t in &args.targets {
+        match t {
+            Target::Ty(ty) => {
+                let ty = handler::static_lifetimes(&with_local(ty));
+                targets.push(quote!(<#ty as ::patchit::JavaClass>::INTERNAL_NAME));
+                target_names.push(quote!(::patchit::TargetNames {
+                    internal: <#ty as ::patchit::JavaClass>::INTERNAL_NAME,
+                    named: <#ty as ::patchit::JavaClass>::NAMED_NAME,
+                    members: <#ty as ::patchit::JavaClass>::MEMBERS,
+                }));
+            }
+            Target::Name(s) => {
+                let named = s.value().replace('.', "/");
+                let err = |e: String| syn::Error::new(s.span(), e);
+                let (internal, members) = match remap::class_table(&named).map_err(err)? {
+                    Some((rt, members)) => (rt, members),
+                    None => (remap::class(&named).map_err(err)?, Vec::new()),
+                };
+                let members = members.iter().map(
+                    |(n, d, r)| quote!(::patchit::MemberName { named: #n, desc: #d, runtime: #r }),
+                );
+                targets.push(quote!(#internal));
+                target_names.push(quote!(::patchit::TargetNames {
+                    internal: #internal,
+                    named: #named,
+                    members: &[#(#members),*],
+                }));
+            }
         }
-        Target::Name(s) => quote!(#s),
-    });
+    }
     let priority = match &args.priority {
         Some(p) => quote!(#p),
         None => quote!(::patchit::inject::DEFAULT_PRIORITY),
@@ -292,6 +320,13 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
             fn into_abi(self) -> ::patchit::RawRef {
                 ::patchit::IntoJni::into_abi(self.0)
             }
+        }
+
+        impl<'local> #name<'local> {
+            /// Names of the targets, for resolving `method = ".."` at
+            /// compile time.
+            #[doc(hidden)]
+            pub const __PATCHIT_TARGETS: &'static [::patchit::TargetNames] = &[#(#target_names),*];
         }
 
         impl<'local> ::patchit::MixinHeader for #name<'local> {

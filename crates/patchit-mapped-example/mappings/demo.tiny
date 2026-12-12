@@ -1,0 +1,12 @@
+tiny	2	0	official	intermediary	named
+c	a	net/demo/class_1	net/demo/Game
+	f	I	a	field_1	hp
+	f	Ljava/lang/String;	b	field_2	log
+	m	(I)V	a	method_1	tick
+	m	()I	a	method_2	score
+	m	(Lb;)I	a	method_3	attack
+	m	()La;	b	method_4	create
+c	b	net/demo/class_2	net/demo/Player
+	f	I	a	field_3	health
+	m	()I	a	method_5	getHealth
+	m	()Ljava/lang/String;	b	method_6	getName

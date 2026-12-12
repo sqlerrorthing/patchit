@@ -8,7 +8,46 @@ pub use patchit_classfile::Opcode;
 pub use patchit_inject::injectors;
 pub use patchit_inject::{AtSpec, Handler, Injection, MemberRef, Shift};
 
-pub use crate::types::{FromJni, IntoJni, JavaType};
+pub use crate::mapped::{MemberName, TargetNames, check_method, method_refs};
+pub use crate::types::{FromJni, IntoJni, JavaClass, JavaType};
+
+/// Length of the internal name for a `jni_sig!`-style class name.
+pub const fn internal_name_len(java: &str) -> usize {
+    let b = java.as_bytes();
+    if !b.is_empty() && b[0] == b'.' {
+        b.len() - 1
+    } else {
+        b.len()
+    }
+}
+
+/// `com.x.Foo` -> `com/x/Foo`, `.a` -> `a`.
+pub const fn internal_name_bytes<const N: usize>(java: &str) -> [u8; N] {
+    let b = java.as_bytes();
+    let skip = if !b.is_empty() && b[0] == b'.' { 1 } else { 0 };
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        let c = b[i + skip];
+        out[i] = if c == b'.' { b'/' } else { c };
+        i += 1;
+    }
+    out
+}
+
+/// `com/x/Foo` -> `Lcom/x/Foo;`.
+pub const fn class_desc_bytes<const N: usize>(internal: &str) -> [u8; N] {
+    let b = internal.as_bytes();
+    let mut out = [0u8; N];
+    out[0] = b'L';
+    let mut i = 0;
+    while i < b.len() {
+        out[i + 1] = b[i];
+        i += 1;
+    }
+    out[N - 1] = b';';
+    out
+}
 
 /// `(params)ret`.
 pub fn desc(params: &[&str], ret: &str) -> String {
@@ -44,6 +83,22 @@ pub fn selector(
         }
     }
     Ok(MemberRef::parse(&text)?)
+}
+
+/// The selector for a method resolved to its runtime `name`: with its
+/// runtime descriptor from the member table, else the descriptor written
+/// in `method = "name(..)"`, else as [`selector`] infers it.
+pub fn selector_with(
+    resolved: (&str, Option<&str>),
+    desc: Option<&str>,
+    params: Option<&[&str]>,
+    ret: Option<&str>,
+) -> crate::Result<MemberRef> {
+    let (name, table_desc) = resolved;
+    match table_desc.or(desc) {
+        Some(d) => Ok(MemberRef::parse(&format!("{name}{d}"))?),
+        None => selector(name, params, ret),
+    }
 }
 
 /// `Ok`-wraps a plain value. The macros call this for handlers whose
