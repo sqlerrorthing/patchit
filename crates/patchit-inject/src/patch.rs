@@ -1,0 +1,132 @@
+//! Patches and injections: the declarative description of what to change
+//! (Mixin's mixin class and its annotated handler methods).
+
+use std::sync::Arc;
+
+use crate::injector::Injector;
+use crate::member::MemberRef;
+use crate::point::At;
+
+/// Default priority of a patch, as in Mixin.
+pub const DEFAULT_PRIORITY: i32 = 1000;
+
+/// A set of injections applied to one or more classes together — the
+/// equivalent of one mixin class.
+///
+/// Patches are applied in ascending [`priority`](Self::priority) (then in
+/// registration order). Within a patch, injections are applied in
+/// ascending [`Injection::order`].
+///
+/// As in Mixin, a patch applied later sees the code of earlier ones: its
+/// `HEAD` is the first instruction *injected* by an earlier patch, so its
+/// code ends up before it. Injections of the same patch at the same
+/// instruction run in their order.
+#[derive(Debug, Clone)]
+pub struct Patch {
+    /// For diagnostics, e.g. `mymod::HudMixin`.
+    pub name: String,
+    /// Internal names of the target classes.
+    pub targets: Vec<String>,
+    pub priority: i32,
+    pub injections: Vec<Injection>,
+}
+
+impl Patch {
+    pub fn new(name: impl Into<String>) -> Self {
+        Patch {
+            name: name.into(),
+            targets: Vec::new(),
+            priority: DEFAULT_PRIORITY,
+            injections: Vec::new(),
+        }
+    }
+
+    /// Adds a target class (`com/x/Foo` or `com.x.Foo`).
+    pub fn target(mut self, class: &str) -> Self {
+        self.targets.push(class.replace('.', "/"));
+        self
+    }
+
+    pub fn priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    pub fn inject(mut self, injection: Injection) -> Self {
+        self.injections.push(injection);
+        self
+    }
+}
+
+/// One injector applied at some points of some methods — the equivalent
+/// of one `@Inject`/`@Redirect`/... handler.
+///
+/// The number of points found over all target methods is checked against
+/// `require` (error if fewer), `expect` (warning if fewer) and `allow`
+/// (error if more).
+#[derive(Debug, Clone)]
+pub struct Injection {
+    /// For diagnostics, e.g. the handler's name.
+    pub name: String,
+    /// Which methods of the target class to patch; a method is patched if
+    /// any selector matches.
+    pub methods: Vec<MemberRef>,
+    /// Where; the points of all `At`s are merged.
+    pub at: Vec<At>,
+    pub injector: Arc<dyn Injector>,
+    /// Minimum number of points; default 1.
+    pub require: Option<usize>,
+    pub expect: Option<usize>,
+    pub allow: Option<usize>,
+    /// Order within the patch; default 1000.
+    pub order: i32,
+}
+
+impl Injection {
+    pub fn new(name: impl Into<String>, injector: impl Injector + 'static) -> Self {
+        Injection::from_arc(name, Arc::new(injector))
+    }
+
+    pub fn from_arc(name: impl Into<String>, injector: Arc<dyn Injector>) -> Self {
+        Injection {
+            name: name.into(),
+            methods: Vec::new(),
+            at: Vec::new(),
+            injector,
+            require: Some(1),
+            expect: None,
+            allow: None,
+            order: DEFAULT_PRIORITY,
+        }
+    }
+
+    pub fn method(mut self, selector: MemberRef) -> Self {
+        self.methods.push(selector);
+        self
+    }
+
+    pub fn at(mut self, at: At) -> Self {
+        self.at.push(at);
+        self
+    }
+
+    pub fn require(mut self, n: usize) -> Self {
+        self.require = Some(n);
+        self
+    }
+
+    pub fn expect(mut self, n: usize) -> Self {
+        self.expect = Some(n);
+        self
+    }
+
+    pub fn allow(mut self, n: usize) -> Self {
+        self.allow = Some(n);
+        self
+    }
+
+    pub fn order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
+    }
+}
