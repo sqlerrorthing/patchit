@@ -5,8 +5,9 @@
 //! every point supports — [`Slice`], `ordinal` and [`Shift`] — so point
 //! implementations only have to answer "which instructions match?".
 //!
-//! Built-in points live in this module ([`Head`], [`Return`], [`Tail`],
-//! [`Invoke`], [`FieldAccess`], [`New`], [`ConstantPoint`], [`OpcodePoint`]).
+//! Built-in points live in this module ([`Head`], [`CtorHead`], [`Return`],
+//! [`Tail`], [`Invoke`], [`FieldAccess`], [`New`], [`ConstantPoint`],
+//! [`VarAccess`], [`OpcodePoint`]).
 //! Custom ones implement [`InjectionPoint`] (or wrap a closure with
 //! [`from_fn`]) and can be registered by name in a
 //! [`PointRegistry`](crate::PointRegistry).
@@ -147,6 +148,11 @@ impl At {
     /// The beginning of the method.
     pub fn head() -> Self {
         At::new(Head)
+    }
+
+    /// The start of a constructor body, after `super(...)`/`this(...)`.
+    pub fn ctor_head() -> Self {
+        At::new(CtorHead)
     }
 
     /// Every `return` instruction.
@@ -524,4 +530,135 @@ pub fn jump(opcode: Option<Opcode>) -> Result<OpcodePoint> {
             .filter(|o| o.is_jump())
             .collect(),
     }))
+}
+
+/// The start of a constructor's body: right after the `super(...)` or
+/// `this(...)` call, where `this` is initialized (Mixin's `CTOR_HEAD`
+/// with `enforce = POST_DELEGATE`). In other methods it is the same as
+/// [`Head`].
+///
+/// The call is found by matching `new`s with `invokespecial <init>`s, so
+/// objects created while computing the super constructor's arguments are
+/// skipped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CtorHead;
+
+impl InjectionPoint for CtorHead {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        if cx.method.name != "<init>" {
+            return Head.find(cx, out);
+        }
+        let mut pending_new = 0usize;
+        for (i, insn) in cx.code.real_insns() {
+            match insn {
+                Insn::Type(Opcode::New, _) => pending_new += 1,
+                Insn::Method {
+                    op: Opcode::Invokespecial,
+                    name,
+                    ..
+                } if *name == "<init>" => {
+                    if pending_new == 0 {
+                        if i + 1 < cx.code.insns.len() {
+                            out.push(i + 1);
+                        }
+                        return Ok(());
+                    }
+                    pending_new -= 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The kind of a local variable access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarOp {
+    Load,
+    Store,
+}
+
+/// Loads or stores of local variables (Mixin's `LOAD` / `STORE`),
+/// optionally only of one slot and/or one type.
+///
+/// `iinc` counts as neither. Used with
+/// [`ModifyVariable`](crate::injectors::ModifyVariable), which then picks the
+/// variable.
+#[derive(Debug, Clone)]
+pub struct VarAccess {
+    pub op: VarOp,
+    pub index: Option<u16>,
+    /// A field type (`I`, `J`, `Ljava/lang/String;`, ...); matches the
+    /// opcode family (`iload` for `I`, `Z`, `B`, `C`, `S`; `aload` for any
+    /// reference).
+    pub ty: Option<String>,
+}
+
+impl VarAccess {
+    pub fn load() -> Self {
+        VarAccess {
+            op: VarOp::Load,
+            index: None,
+            ty: None,
+        }
+    }
+
+    pub fn store() -> Self {
+        VarAccess {
+            op: VarOp::Store,
+            ..Self::load()
+        }
+    }
+
+    pub fn of_type(mut self, ty: &str) -> Self {
+        self.ty = Some(ty.to_owned());
+        self
+    }
+
+    pub fn index(mut self, index: u16) -> Self {
+        self.index = Some(index);
+        self
+    }
+}
+
+/// The load opcode for a field type.
+pub(crate) fn load_opcode(ty: &str) -> Opcode {
+    match ty.as_bytes().first() {
+        Some(b'J') => Opcode::Lload,
+        Some(b'F') => Opcode::Fload,
+        Some(b'D') => Opcode::Dload,
+        Some(b'L' | b'[') => Opcode::Aload,
+        _ => Opcode::Iload,
+    }
+}
+
+/// `(is store, load-family opcode)` of a variable access.
+pub(crate) fn var_family(op: Opcode) -> Option<(bool, Opcode)> {
+    let v = op as u8;
+    match v {
+        21..=25 => Some((false, op)),
+        54..=58 => Opcode::from_u8(v - 33).map(|l| (true, l)),
+        _ => None,
+    }
+}
+
+impl InjectionPoint for VarAccess {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        let want = self.ty.as_deref().map(load_opcode);
+        for (n, insn) in cx.code.real_insns() {
+            if let Insn::Var(op, var) = insn {
+                let Some((store, family)) = var_family(*op) else {
+                    continue;
+                };
+                if store == (self.op == VarOp::Store)
+                    && self.index.is_none_or(|i| i == *var)
+                    && want.is_none_or(|w| w == family)
+                {
+                    out.push(n);
+                }
+            }
+        }
+        Ok(())
+    }
 }

@@ -2,17 +2,29 @@
 //!
 //! | Injector | Mixin | Handler descriptor |
 //! |----------|-------|--------------------|
-//! | [`Inject`] | `@Inject` | `([this] [args...])V`, or `Z` (cancel?) when cancellable |
+//! | [`Inject`] | `@Inject` | `([this] [args...])V`, `Z` when cancellable, or `([this] [args...] CallbackInfo)V` |
 //! | [`ModifyReturnValue`] | MixinExtras `@ModifyReturnValue` | `(R [this] [args...])R` |
 //! | [`Redirect`] | `@Redirect` | the replaced operation as a static call, plus `[this]` last |
+//! | [`ModifyVariable`] | `@ModifyVariable` | `(T [this] [args...])T` |
+//! | [`ModifyConstant`] | `@ModifyConstant` | `(T [this] [args...])T` |
+//! | [`ModifyArg`] | `@ModifyArg` | `(T)T`, or all call arguments `(A...)T` |
+//! | [`Overwrite`] | `@Overwrite` | `([this] args...)R` |
 //!
 //! `[this]` is the target instance (absent in static methods or when
 //! disabled), `[args...]` are the target method's parameters.
 
 mod inject;
+mod modify_arg;
+mod modify_constant;
 mod modify_return;
+mod modify_variable;
+mod overwrite;
 mod redirect;
 
 pub use inject::Inject;
+pub use modify_arg::ModifyArg;
+pub use modify_constant::ModifyConstant;
 pub use modify_return::ModifyReturnValue;
+pub use modify_variable::{LocalAccess, LocalSelector, ModifyVariable};
+pub use overwrite::Overwrite;
 pub use redirect::Redirect;

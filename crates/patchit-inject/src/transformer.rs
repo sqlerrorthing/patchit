@@ -113,6 +113,10 @@ pub struct TransformOutput {
     pub extra_classes: Vec<GeneratedClass>,
     /// Native methods to bind with JNI `RegisterNatives`.
     pub natives: Vec<NativeMethod>,
+    /// Internal names of [runtime classes](crate::runtime) the patched code
+    /// uses. Define each once per JVM in the bootstrap class loader (see
+    /// [`runtime::class`](crate::runtime::class)).
+    pub runtime_classes: Vec<String>,
     pub applied: Vec<Applied>,
     pub warnings: Vec<String>,
 }
@@ -215,6 +219,7 @@ pub fn apply(
         extra: Vec::new(),
         warnings: Vec::new(),
         can_add_members: env.can_add_members,
+        runtime: Default::default(),
     };
     let mut anchors: HashMap<usize, Anchors> = HashMap::new();
     let mut touched: HashSet<usize> = HashSet::new();
@@ -353,6 +358,16 @@ pub fn apply(
     // Frames are recomputed only for the methods that changed.
     let mut this = Hierarchy::new();
     this.add_node(class);
+    this.insert(
+        crate::runtime::CALLBACK_INFO,
+        Some("java/lang/Object"),
+        false,
+    )
+    .insert(
+        crate::runtime::CALLBACK_INFO_RETURNABLE,
+        Some(crate::runtime::CALLBACK_INFO),
+        false,
+    );
     let h = Chain(&this, env.hierarchy);
     let name = class.name.clone();
     let old = class.major_version < 50;
@@ -383,6 +398,7 @@ pub fn apply(
         class: bytes,
         extra_classes,
         natives,
+        runtime_classes: shared.runtime.into_iter().collect(),
         applied,
         warnings: shared.warnings,
     })

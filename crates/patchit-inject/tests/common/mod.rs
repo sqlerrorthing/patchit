@@ -72,9 +72,22 @@ pub fn fixtures_dir() -> PathBuf {
 
 /// Compiles all `.java` files of `tests/fixtures/<pkg>` into a fresh directory.
 pub fn compile_package(home: &Path, pkg: &str, dir_name: &str) -> PathBuf {
+    compile_package_with(home, pkg, dir_name, None)
+}
+
+/// Like [`compile_package`], with an extra class path.
+pub fn compile_package_with(
+    home: &Path,
+    pkg: &str,
+    dir_name: &str,
+    classpath: Option<&Path>,
+) -> PathBuf {
     let out = scratch_dir(dir_name);
     let mut c = tool(home, "javac");
     c.arg("-g").arg("-d").arg(&out);
+    if let Some(cp) = classpath {
+        c.arg("-cp").arg(cp);
+    }
     let mut files: Vec<_> = std::fs::read_dir(fixtures_dir().join(pkg))
         .unwrap()
         .flatten()

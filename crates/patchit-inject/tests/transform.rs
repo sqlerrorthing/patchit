@@ -375,3 +375,117 @@ fn registry_resolves_builtin_and_custom_points() {
         format!("{:?}", ConstantPoint(ConstValue::Int(20)))
     );
 }
+
+/// `demo/V` with `int f(int a, int b) { return a + b; }`.
+fn two_ints() -> Vec<u8> {
+    ClassBuilder::new("demo/V")
+        .default_constructor()
+        .method(A::PUBLIC, "f", "(II)I", |c| {
+            c.iload(1).iload(2).iadd().ireturn();
+        })
+        .to_bytes(&Hierarchy::new())
+        .unwrap()
+}
+
+fn transform_v(inj: Injection) -> Result<TransformOutput> {
+    let mut t = Transformer::new();
+    t.add(Patch::new("p").target("demo/V").inject(inj.method(m("f"))));
+    t.transform(&two_ints(), &TransformEnv::define(&Hierarchy::new()))
+        .map(Option::unwrap)
+}
+
+#[test]
+fn modify_variable_needs_an_unambiguous_local() {
+    use patchit_inject::injectors::{LocalSelector, ModifyVariable};
+    let h = || Handler::native("h");
+    let err = transform_v(
+        Injection::new("mv", ModifyVariable::new(h(), LocalSelector::of_type("I"))).at(At::head()),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("2 candidates"), "{err}");
+
+    let out = transform_v(
+        Injection::new(
+            "mv",
+            ModifyVariable::new(h(), LocalSelector::of_type("I").ordinal(1)),
+        )
+        .at(At::head()),
+    )
+    .unwrap();
+    // `b` (slot 2) is read, passed through the handler and written back.
+    let class = ClassNode::parse(&out.class).unwrap();
+    let insns: Vec<_> = class
+        .method("f", "(II)I")
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap()
+        .real_insns()
+        .map(|(_, i)| i.clone())
+        .take(3)
+        .collect();
+    assert_eq!(insns[0], Insn::Var(Opcode::Iload, 2));
+    assert!(matches!(&insns[1], Insn::Method { name, .. } if *name == "patchit$h"));
+    assert_eq!(insns[2], Insn::Var(Opcode::Istore, 2));
+
+    // `at_load` matches only loads of the selected variable.
+    let mv = ModifyVariable::new(h(), LocalSelector::of_type("I").index(2));
+    let at = mv.at_load();
+    let out = transform_v(Injection::new("mv", mv).at(at).allow(1)).unwrap();
+    let class = ClassNode::parse(&out.class).unwrap();
+    let names: Vec<_> = class
+        .method("f", "(II)I")
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap()
+        .real_insns()
+        .map(|(_, i)| format!("{i:?}"))
+        .collect();
+    assert!(names[2].contains("patchit$h"), "{names:?}");
+}
+
+#[test]
+fn cancelling_a_value_method_needs_callback_info() {
+    let err = transform_v(
+        Injection::new("c", Inject::new(Handler::native("h")).cancellable()).at(At::head()),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("callback_info"), "{err}");
+
+    let out = transform_v(
+        Injection::new(
+            "c",
+            Inject::new(Handler::native("h"))
+                .cancellable()
+                .callback_info(),
+        )
+        .at(At::head()),
+    )
+    .unwrap();
+    assert_eq!(
+        out.natives[0].desc,
+        "(Ldemo/V;IILpatchit/runtime/CallbackInfoReturnable;)V"
+    );
+    assert_eq!(
+        out.runtime_classes,
+        [runtime::CALLBACK_INFO, runtime::CALLBACK_INFO_RETURNABLE]
+    );
+}
+
+#[test]
+fn registry_knows_new_points() {
+    let reg = PointRegistry::with_builtins();
+    for name in ["CTOR_HEAD", "LOAD", "STORE"] {
+        assert!(reg.contains(name), "{name}");
+    }
+    let out = transform_v(
+        Injection::new("ld", call("ld"))
+            .at(reg
+                .resolve(&AtSpec::new("LOAD").arg("index", "2").arg("type", "I"))
+                .unwrap())
+            .allow(1),
+    )
+    .unwrap();
+    assert_eq!(out.applied[0].points, 1);
+}
