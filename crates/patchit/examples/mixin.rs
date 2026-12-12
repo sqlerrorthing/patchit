@@ -184,12 +184,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     // Nothing else runs yet; java-locator reads JAVA_HOME.
     unsafe { std::env::set_var("JAVA_HOME", home) };
-    let vm = JavaVM::new(
-        InitArgsBuilder::new()
-            .version(JNIVersion::V1_8)
-            .option("-Xcheck:jni")
-            .build()?,
-    )?;
+    let vm = JavaVM::new(InitArgsBuilder::new().version(JNIVersion::V1_8).build()?)?;
 
     vm.attach_current_thread(|env| -> Result<()> {
         // 3. Define the runtime classes (CallbackInfo, Operation, ...) in
