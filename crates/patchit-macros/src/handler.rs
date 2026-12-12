@@ -20,6 +20,7 @@ enum Kind {
     ModifyArg,
     ModifyConstant,
     Overwrite,
+    WrapOperation,
 }
 
 impl Kind {
@@ -32,6 +33,7 @@ impl Kind {
             "modify_arg" => Kind::ModifyArg,
             "modify_constant" => Kind::ModifyConstant,
             "overwrite" => Kind::Overwrite,
+            "wrap_operation" => Kind::WrapOperation,
             _ => return None,
         })
     }
@@ -44,6 +46,7 @@ impl Kind {
             Kind::ModifyArg => "modify_arg",
             Kind::ModifyConstant => "modify_constant",
             Kind::Overwrite => "overwrite",
+            Kind::WrapOperation => "wrap_operation",
         }
     }
 }
@@ -148,6 +151,8 @@ enum Role {
     This(Type),
     /// `&mut CallbackInfo` (`None`) or `&mut CallbackInfoReturnable<T>`.
     Ci(Type, Option<Type>),
+    /// `Operation<R>` (`#[wrap_operation]`), with `R`.
+    Op(Type, Type, bool),
     Value(Type),
 }
 
@@ -182,6 +187,12 @@ fn classify(arg: &syn::PatType) -> syn::Result<Role> {
         return match seg_name.as_str() {
             "Env" => Ok(Role::Env),
             "CallbackInfo" => Ok(Role::Ci((*r.elem).clone(), None)),
+            "Operation" => {
+                let op = seg
+                    .and_then(first_type_arg)
+                    .unwrap_or_else(|| syn::parse_quote!(()));
+                Ok(Role::Op((*r.elem).clone(), op, true))
+            }
             "CallbackInfoReturnable" => {
                 let t = seg.and_then(first_type_arg).ok_or_else(|| {
                     syn::Error::new_spanned(ty, "CallbackInfoReturnable needs its value type")
@@ -197,6 +208,12 @@ fn classify(arg: &syn::PatType) -> syn::Result<Role> {
     }
     if name == "this" || name == "_this" {
         return Ok(Role::This(ty.clone()));
+    }
+    if let Some(seg) = last_segment(ty) {
+        if seg.ident == "Operation" {
+            let r = first_type_arg(seg).unwrap_or_else(|| syn::parse_quote!(()));
+            return Ok(Role::Op(ty.clone(), r, false));
+        }
     }
     Ok(Role::Value(ty.clone()))
 }
@@ -225,6 +242,7 @@ const FRAME_TYPES: &[&str] = &[
     "JString",
     "JClass",
     "JThrowable",
+    "Operation",
 ];
 
 /// Lifetime elision for handlers that declare no lifetime: adds `'local`
@@ -387,6 +405,19 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
         ));
     }
     let ci = roles.iter().position(|r| matches!(r, Role::Ci(..)));
+    let op = roles.iter().position(|r| matches!(r, Role::Op(..)));
+    if count(|r| matches!(r, Role::Op(..))) > 1 {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "at most one Operation parameter",
+        ));
+    }
+    if (op.is_some()) != (kind == Kind::WrapOperation) {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "#[wrap_operation] handlers, and only they, take an `Operation<R>`",
+        ));
+    }
     let values: Vec<usize> = roles
         .iter()
         .enumerate()
@@ -395,7 +426,7 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
         .collect();
     let ty_of = |i: usize| -> Type {
         match &roles[i] {
-            Role::This(t) | Role::Value(t) | Role::Ci(t, _) => t.clone(),
+            Role::This(t) | Role::Value(t) | Role::Ci(t, _) | Role::Op(t, _, _) => t.clone(),
             Role::Env => unreachable!(),
         }
     };
@@ -425,6 +456,12 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
             jni.push(param(first));
             jni.extend(this.map(param));
             jni.extend(rest.iter().copied().map(param));
+        }
+        // (receiver? args.. Operation [this])
+        Kind::WrapOperation => {
+            jni.extend(values.iter().copied().map(param));
+            jni.extend(op.map(param));
+            jni.extend(this.map(param));
         }
         // (receiver? args.. [this])
         Kind::Redirect => {
@@ -463,6 +500,7 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
         match r {
             Role::Env => quote!(&mut *__env),
             Role::Ci(..) => quote!(&mut #local),
+            Role::Op(_, _, true) => quote!(&#local),
             _ => quote!(#local),
         }
     });
@@ -584,6 +622,9 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
             quote!(#p::injectors::ModifyConstant::new(__h).with_this(#has_this).with_args(#args))
         }
         Kind::Redirect => quote!(#p::injectors::Redirect::new(__h).with_this(#has_this)),
+        Kind::WrapOperation => {
+            quote!(#p::injectors::WrapOperation::new(__h).with_this(#has_this))
+        }
         Kind::ModifyArg => {
             let index = spec
                 .index
@@ -648,9 +689,25 @@ fn expand_handler(self_ty: &Type, f: &mut ImplItemFn, spec: Spec) -> syn::Result
     }
 
     let fn_name_str = fn_name.to_string();
+    // `Operation<R>` must return what the handler returns.
+    let op_check = match op.map(|i| &roles[i]) {
+        Some(Role::Op(_, r, _)) => {
+            let r_desc = desc_of(r);
+            quote! {
+                if #r_desc != #ret_desc {
+                    return ::core::result::Result::Err(::patchit::Error::msg(format!(
+                        "handler {}: Operation<{}> but returns {}",
+                        __id, #r_desc, #ret_desc,
+                    )));
+                }
+            }
+        }
+        _ => quote!(),
+    };
     let build = quote! {
         {
             let __id = concat!(module_path!(), "::", stringify!(#self_ty), "::", #fn_name_str);
+            #op_check
             let __desc = #p::desc(&[#(#jni_descs),*], #ret_desc);
             // Safety: the trampoline implements a static native method with
             // parameters `jni_descs` and return `ret_desc`; it is

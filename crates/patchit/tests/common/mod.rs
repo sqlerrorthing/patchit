@@ -93,6 +93,28 @@ impl GameMixin {
         Ok(())
     }
 
+    /// `power(b)` inside `attack` runs with `b * 10`, plus 1000.
+    #[wrap_operation(method = "attack", at = invoke("Le2e/Game;power(I)I"))]
+    fn wrap_power(
+        env: &mut Env,
+        this: Game,
+        recv: Game,
+        b: i32,
+        original: Operation<i32>,
+    ) -> Result<i32> {
+        assert!(env.is_same_object(&this, &recv)?);
+        Ok(original.call(env, (recv, b * 10))? + 1000)
+    }
+
+    /// `addHp(n)` inside `heal` is doubled, and skipped above 100 hp.
+    #[wrap_operation(method = "heal", at = invoke("addHp"))]
+    fn wrap_add_hp(env: &mut Env, recv: Game, n: i32, original: &Operation<()>) -> Result<()> {
+        if recv.hp(env)? <= 100 {
+            original.call(env, (recv, n * 2))?;
+        }
+        Ok(())
+    }
+
     /// Errors become Java exceptions.
     #[inject(method = "fail", at = head)]
     fn fail(_this: Game) -> Result<()> {
@@ -200,6 +222,18 @@ pub fn exercise(env: &mut Env, class: &jni::objects::JClass) -> Result<()> {
         assert_eq!(r.to_string(), expect);
     }
 
+    // wrap_operation
+    assert_eq!(
+        call_int(env, &game, "attack", "(I)I", &[JValue::Int(2)]),
+        2042
+    );
+    let hp = game.hp(env)?;
+    env.call_method(&game, jni_str!("heal"), jni_sig!("()V"), &[])?;
+    assert_eq!(game.hp(env)?, hp + 10);
+    game.set_hp(env, 101)?;
+    env.call_method(&game, jni_str!("heal"), jni_sig!("()V"), &[])?;
+    assert_eq!(game.hp(env)?, 101, "skipped");
+
     // Err -> RuntimeException
     let r = env.call_method(&game, jni_str!("fail"), jni_sig!("()I"), &[]);
     assert!(r.is_err());
@@ -242,7 +276,7 @@ pub fn run(placement: NativePlacement) {
         .unwrap()
         .expect("Game is a target");
     mixins.check(&out.natives).unwrap();
-    assert_eq!(out.natives.len(), 8, "{:#?}", out.natives);
+    assert_eq!(out.natives.len(), 10, "{:#?}", out.natives);
     match placement {
         NativePlacement::Bridge => {
             assert_eq!(out.extra_classes[0].name, "e2e/Game$patchit$Bridge")

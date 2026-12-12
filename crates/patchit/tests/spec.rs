@@ -52,6 +52,28 @@ impl Bad {
     }
 }
 
+#[mixin(target = Demo)]
+struct WrongOperation;
+
+#[mixin_impl]
+impl WrongOperation {
+    /// `Operation<i64>` but returns `i32`.
+    #[wrap_operation(method = "size", at = invoke("x"))]
+    fn wrap(original: Operation<i64>) -> i32 {
+        let _ = original;
+        0
+    }
+}
+
+#[test]
+fn operation_type_must_match_the_return_type() {
+    let err = Mixins::new().add::<WrongOperation>().unwrap_err();
+    assert!(
+        err.to_string().contains("Operation<J> but returns I"),
+        "{err}"
+    );
+}
+
 #[test]
 fn header() {
     use patchit::MixinHeader;

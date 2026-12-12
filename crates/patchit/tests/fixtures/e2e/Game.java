@@ -44,6 +44,22 @@ public class Game {
         return "hello " + name;
     }
 
+    public int attack(int base) {
+        return power(base) * 2;
+    }
+
+    private int power(int b) {
+        return b + 1;
+    }
+
+    public void heal() {
+        addHp(5);
+    }
+
+    private void addHp(int n) {
+        hp += n;
+    }
+
     public int fail() {
         return 1;
     }
