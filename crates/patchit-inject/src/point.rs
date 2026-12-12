@@ -175,6 +175,51 @@ impl At {
         Ok(At::new(FieldAccess::new(MemberRef::parse(target)?)))
     }
 
+    /// `new` of the given class (internal name), e.g.
+    /// `new_instance("java/util/ArrayList")` (Mixin's `NEW`).
+    pub fn new_instance(class: &str) -> Self {
+        At::new(New {
+            class: Some(class.replace('.', "/")),
+        })
+    }
+
+    /// Every `new`, whatever the class.
+    pub fn any_new() -> Self {
+        At::new(New::default())
+    }
+
+    /// Instructions that push the constant, whatever their encoding:
+    /// `constant(42)`, `constant("hello")`, `constant(1.5f32)`
+    /// (Mixin's `CONSTANT`).
+    pub fn constant(value: impl Into<ConstValue>) -> Self {
+        At::new(ConstantPoint(value.into()))
+    }
+
+    /// Every instruction with this opcode, e.g. `opcode(Opcode::Athrow)`.
+    pub fn opcode(op: Opcode) -> Self {
+        At::new(OpcodePoint(vec![op]))
+    }
+
+    /// Every jump, or only those with the given opcode (Mixin's `JUMP`).
+    pub fn jump(op: Option<Opcode>) -> Result<Self> {
+        Ok(At::new(jump(op)?))
+    }
+
+    /// Loads of the local variable in slot `index` (Mixin's `LOAD`).
+    pub fn load(index: u16) -> Self {
+        At::new(VarAccess::load().index(index))
+    }
+
+    /// Stores to the local variable in slot `index` (Mixin's `STORE`).
+    pub fn store(index: u16) -> Self {
+        At::new(VarAccess::store().index(index))
+    }
+
+    /// Only the first match; same as `with_ordinal(0)`.
+    pub fn first(self) -> Self {
+        self.with_ordinal(0)
+    }
+
     pub fn with_shift(mut self, shift: Shift) -> Self {
         self.shift = shift;
         self
@@ -436,6 +481,42 @@ pub enum ConstValue {
     String(String),
     /// A class literal (internal name).
     Class(String),
+}
+
+impl From<i32> for ConstValue {
+    fn from(v: i32) -> Self {
+        ConstValue::Int(v)
+    }
+}
+
+impl From<i64> for ConstValue {
+    fn from(v: i64) -> Self {
+        ConstValue::Long(v)
+    }
+}
+
+impl From<f32> for ConstValue {
+    fn from(v: f32) -> Self {
+        ConstValue::Float(v)
+    }
+}
+
+impl From<f64> for ConstValue {
+    fn from(v: f64) -> Self {
+        ConstValue::Double(v)
+    }
+}
+
+impl From<&str> for ConstValue {
+    fn from(v: &str) -> Self {
+        ConstValue::String(v.to_owned())
+    }
+}
+
+impl From<String> for ConstValue {
+    fn from(v: String) -> Self {
+        ConstValue::String(v)
+    }
 }
 
 impl ConstValue {
