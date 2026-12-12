@@ -12,6 +12,7 @@ use patchit_inject::{
 };
 
 use crate::error::{Error, Result};
+use crate::types::JavaType;
 
 /// What [`#[mixin]`](crate::mixin) generates: the mixin's name, targets and
 /// priority.
@@ -19,6 +20,9 @@ pub trait MixinHeader {
     /// For diagnostics, e.g. `mymod::GameMixin`.
     const NAME: &'static str;
     const PRIORITY: i32;
+    /// The binding the mixin wraps: the target class (or `view = ..`,
+    /// or `JObject`). A handler's `this` must have this type.
+    type View<'local>: JavaType;
     /// Internal names of the target classes.
     fn targets() -> Vec<&'static str>;
 }

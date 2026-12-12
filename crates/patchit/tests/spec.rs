@@ -30,8 +30,8 @@ struct Good;
 impl Good {
     /// `method = "tick"` + an `i32` argument selects `tick(I)V` only.
     #[inject(method = "tick", at = head)]
-    fn on_tick(this: Demo, n: i32) {
-        let _ = (this, n);
+    fn on_tick(&self, n: i32) {
+        let _ = (self, n);
     }
 
     #[modify_return_value(method = "size")]
@@ -40,7 +40,7 @@ impl Good {
     }
 }
 
-#[mixin(target = "demo/Demo")]
+#[mixin(targets = ["demo/Demo"], view = Demo)]
 struct Bad;
 
 #[mixin_impl]

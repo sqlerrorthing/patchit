@@ -14,14 +14,28 @@
 //! #[mixin_impl]
 //! impl GameMixin {
 //!     #[inject(method = "tick", at = head, cancellable)]
-//!     fn on_tick(this: Game, env: &mut Env, ci: &mut CallbackInfo) -> patchit::Result<()> {
-//!         if this.hp(env)? <= 0 {
+//!     fn on_tick(&self, env: &mut Env, ci: &mut CallbackInfo) -> patchit::Result<()> {
+//!         if self.hp(env)? <= 0 {
 //!             ci.cancel(env)?;
 //!         }
 //!         Ok(())
 //!     }
 //! }
 //! ```
+//!
+//! # The mixin type
+//!
+//! `#[mixin(target = Game)] struct GameMixin;` becomes
+//! `struct GameMixin<'local>(Game<'local>)`: a typed view of the target
+//! instance. It is a `jni` reference type ([`jni::refs::Reference`]), so
+//! everything in `jni` works with it (`env.cast_local::<GameMixin>(obj)`,
+//! `env.new_global_ref(&mixin)` -> `Global<GameMixin<'static>>`, `AsRef<JObject>`),
+//! and it derefs to the target binding, so `self.hp(env)` calls the
+//! binding. `#[mixin_impl] impl GameMixin` is `impl<'local> GameMixin<'local>`:
+//! handlers take the instance as `&self` and share the frame lifetime
+//! `'local` with `Env`, `CallbackInfo` and the `jni` types.
+//! [`MixinHeader::View`] names the wrapped binding; a handler may also take
+//! `this: Game`, which is checked against it at compile time.
 //!
 //! # How it fits together
 //!
@@ -58,7 +72,7 @@
 //! # Handler signatures
 //!
 //! Parameters are recognized by name and type, so their order in Rust is
-//! free: `this` (the target instance), `&mut Env`, `&mut CallbackInfo` or
+//! free: `&self` or `this` (the target instance), `&mut Env`, `&mut CallbackInfo` or
 //! `&mut CallbackInfoReturnable<T>`; all other parameters are *values*, in
 //! order. A handler may return `T` or `Result<T, E>` with
 //! `E: Into<patchit::Error>`.
@@ -80,11 +94,11 @@
 //! `jump(opcode = ifeq)`, `opcode(opcode = athrow)`, `point("mymod:X", ..)`;
 //! each takes `ordinal = N`, `shift = before | after | by(N)`.
 //!
-//! **Lifetimes.** A handler that names no lifetime gets one, `'local` (the
-//! frame of the native call): `&mut Env`, `CallbackInfo`, the `jni` reference
-//! types and every `'_` use it. So `fn f(env: &mut Env) -> Result<JString>`
-//! works as written; a binding that must share the frame lifetime is written
-//! `Game<'_>`.
+//! **Lifetimes.** Handlers share `'local` (the frame of the native call)
+//! with the mixin type: `&mut Env`, `CallbackInfo`, `Operation`, the `jni`
+//! reference types and every `'_` use it. So `fn f(&self, env: &mut Env) ->
+//! Result<JString>` works as written; another binding that must share the
+//! frame lifetime is written `Game<'_>`.
 //!
 //! **Limitation.** Bindings cache their class and member ids once per
 //! process (as `jni::bind_java_type!` does), so a target class loaded by two

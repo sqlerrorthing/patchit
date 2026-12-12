@@ -69,3 +69,15 @@ pub fn cast<A: Copy + 'static, B: Copy + 'static>(a: A) -> B {
     // Safety: same type.
     unsafe { std::mem::transmute_copy(&a) }
 }
+
+/// Type equality, for checking a handler's `this: T` against the mixin's
+/// target binding at compile time.
+#[diagnostic::on_unimplemented(
+    message = "`this` has type `{Self}`, but the mixin targets `{T}`",
+    label = "use the mixin's target binding (or take `&self`)"
+)]
+pub trait SameType<T> {}
+impl<T> SameType<T> for T {}
+
+#[inline(always)]
+pub fn same_type<A: SameType<B>, B>() {}
