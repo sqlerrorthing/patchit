@@ -40,6 +40,14 @@
 //! 5. recomputes frames and maxs of the changed methods only;
 //! 6. writes the class and collects native methods and the bridge class.
 //!
+//! # Patching by hand
+//!
+//! For changes written directly in Rust rather than as patches,
+//! [`ClassEditor`] combines the same [`At`] points with
+//! [`CodeBuilder`](patchit_classfile::CodeBuilder): `before`, `after`,
+//! `replace`, `remove` and `overwrite`, then frames are recomputed for the
+//! edited methods only. See [`edit`].
+//!
 //! # Handlers and natives
 //!
 //! Handlers written in Rust are called through JNI `native` methods that
@@ -88,6 +96,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod edit;
 mod error;
 pub mod handler;
 pub mod injector;
@@ -99,6 +108,7 @@ mod registry;
 pub mod runtime;
 mod transformer;
 
+pub use edit::{ClassEditor, MethodEditor};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use handler::{Callee, Handler, HandlerId, NativeMethod, NativePlacement};
 pub use injector::{InjectContext, Injector, InsnHandle, Loads};
