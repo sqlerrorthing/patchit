@@ -33,6 +33,18 @@ pub trait Mixin: MixinHeader {
     fn build(b: &mut MixinBuilder<'_>) -> Result<()>;
 }
 
+/// A mixin registered for [`Mixins::add_all`]; `#[mixin_impl]` submits
+/// one per mixin.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct MixinEntry {
+    pub name: fn() -> &'static str,
+    pub priority: fn() -> i32,
+    pub add: fn(&mut Mixins) -> Result<()>,
+}
+
+inventory::collect!(MixinEntry);
+
 /// A trampoline: the JNI function behind a handler, with the descriptor
 /// of the native method it implements.
 #[derive(Clone)]
@@ -121,6 +133,7 @@ impl MixinBuilder<'_> {
 /// ```
 pub struct Mixins {
     transformer: Transformer,
+    added: std::collections::HashSet<&'static str>,
     natives: HashMap<HandlerId, NativeFn>,
     points: PointRegistry,
 }
@@ -150,12 +163,17 @@ impl Mixins {
     pub fn with_points(points: PointRegistry) -> Self {
         Mixins {
             transformer: Transformer::new(),
+            added: Default::default(),
             natives: HashMap::new(),
             points,
         }
     }
 
+    /// Adds a mixin. Adding the same mixin again does nothing.
     pub fn add<M: Mixin>(&mut self) -> Result<&mut Self> {
+        if self.added.contains(M::NAME) {
+            return Ok(self);
+        }
         let mut patch = Patch::new(M::NAME).priority(M::PRIORITY);
         for t in M::targets() {
             patch = patch.target(t);
@@ -179,7 +197,34 @@ impl Mixins {
             self.natives.insert(n.id.clone(), n);
         }
         self.transformer.add(patch);
+        self.added.insert(M::NAME);
         Ok(self)
+    }
+
+    /// Adds every mixin of the binary: each `#[mixin_impl]` registers its
+    /// mixin when the program (or the agent library) is loaded. They are
+    /// added by priority, then by name, so the order does not depend on
+    /// the linker.
+    ///
+    /// Only mixins whose code is linked in are found: in a `cdylib` that is
+    /// every mixin of the crate; mixins of a dependency are linked in only
+    /// if the crate uses something from the module that declares them.
+    pub fn add_all(&mut self) -> Result<&mut Self> {
+        let mut all: Vec<&MixinEntry> = inventory::iter::<MixinEntry>().collect();
+        all.sort_by_key(|e| ((e.priority)(), (e.name)()));
+        for e in all {
+            (e.add)(self)?;
+        }
+        Ok(self)
+    }
+
+    /// Names of the mixins [`add_all`](Self::add_all) would add.
+    pub fn registered() -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = inventory::iter::<MixinEntry>()
+            .map(|e| (e.name)())
+            .collect();
+        v.sort_unstable();
+        v
     }
 
     pub fn transformer(&self) -> &Transformer {

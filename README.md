@@ -14,6 +14,7 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | [`patchit-mappings`](crates/patchit-mappings) | Obfuscation mappings: Tiny v1/v2, ProGuard, SRG, TSRG v1/v2; merging, remapping names, descriptors and signatures |
 | [`patchit-bindgen`](crates/patchit-bindgen) | `build.rs` generator of bindings from jars, with mappings applied |
 | [`patchit-mapped-example`](crates/patchit-mapped-example) | Example: mixins in named identifiers against obfuscated classes, mappings picked by Cargo features |
+| [`patchit-agent-example`](crates/patchit-agent-example) | Example: mixins built into a JVMTI agent, loaded with `-agentpath` or attached to a running JVM |
 
 ## `patchit-classfile`
 
@@ -338,6 +339,53 @@ attributes while it compiles:
 with a `yarn` (Tiny) and a `mojmap` (ProGuard) feature, and runs the result
 in a JVM.
 
+## Runtime: the JVMTI agent
+
+Build the mixins into a `cdylib` and declare the agent with one line:
+
+```rust
+// Cargo.toml: [lib] crate-type = ["cdylib"]
+#[mixin(target = Game)]
+struct GameMixin;
+#[mixin_impl]
+impl GameMixin { /* handlers */ }
+
+patchit::agent!();                      // every #[mixin] of the library
+// patchit::agent!(GameMixin, HudMixin); // or a list
+// patchit::agent!(setup = setup);       // or fn setup(&mut AgentBuilder) -> patchit::Result<()>
+```
+
+```text
+java -agentpath:/path/libmymod.so=verbose -jar game.jar        # at startup
+jcmd <pid> JVMTI.agent_load /path/libmymod.so verbose          # into a running JVM
+```
+
+`#[mixin_impl]` registers each mixin, so `Mixins::add_all()` (what
+`agent!()` uses) finds all of them; they are added by priority, then by
+name. A setup function gets an `AgentBuilder`: the agent's options
+(`option("key")`, `flag("verbose")`), `add::<M>()`, `add_all()`, and
+`transform("a/B", |bytes, env| ..)` for hand-written `ClassEditor` patches.
+
+What the agent does:
+
+* classes loaded after it are patched in `ClassFileLoadHook`; handlers are
+  `static native` methods of the class, bound on `ClassPrepare`, before
+  any of its code runs;
+* classes already loaded (attach, or loaded before `VMInit`) are
+  retransformed; their handlers go to `<Class>$patchit$Bridge` (a fresh one
+  per retransformation) defined in the class's loader;
+* runtime classes (`CallbackInfo`, `Operation`, ...) are defined once in
+  the bootstrap loader;
+* frames are computed with super classes read from the loader's resources,
+  so patching never loads classes;
+* a class that fails to patch loads unchanged, with a `[patchit] error:`
+  line on stderr. Options: `verbose` (log every class), `quiet`.
+
+A class patched on load and retransformed later (another agent, a second
+attach) is transformed as on load, so its natives stay bound.
+`crates/patchit-agent-example/tests/agent.rs` runs both ways in a real JVM
+(`-Xverify:all -Xcheck:jni`), attaching twice with `jcmd`.
+
 ## Examples
 
 * `cargo run -p patchit-inject --example patcher`: the patcher alone, with
@@ -348,5 +396,8 @@ in a JVM.
   run in a JVM started through JNI (needs a JDK).
 * `cargo test -p patchit-mapped-example [--no-default-features --features
   mojmap]`: named mixins against obfuscated classes, run in a JVM.
+* `cargo test -p patchit-agent-example`: the agent loaded with
+  `-agentpath` and attached with `jcmd` (see the crate docs to run it by
+  hand).
 * `cargo run -p patchit-classfile --example dump -- Foo.class`: print a
   class as a tree.

@@ -77,6 +77,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inventory"
+version = "0.3.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "java-locator"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -162,11 +171,19 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "patchit"
 version = "0.1.0"
 dependencies = [
+ "inventory",
  "jni",
  "patchit-classfile",
  "patchit-inject",
  "patchit-macros",
  "thiserror",
+]
+
+[[package]]
+name = "patchit-agent-example"
+version = "0.1.0"
+dependencies = [
+ "patchit",
 ]
 
 [[package]]
@@ -247,6 +264,12 @@ checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
 ]
+
+[[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "same-file"

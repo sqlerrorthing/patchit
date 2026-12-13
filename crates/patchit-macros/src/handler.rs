@@ -894,7 +894,34 @@ pub fn expand_impl(mut item: ItemImpl) -> syn::Result<TokenStream> {
         return Err(e);
     }
     let (impl_g, _, where_g) = item.generics.split_for_impl();
+    // Registration for `Mixins::add_all` (not for generic mixins: which
+    // instances would be meant?).
+    let register = if item.generics.type_params().next().is_none()
+        && item.generics.const_params().next().is_none()
+    {
+        quote! {
+            const _: () = {
+                fn __name #impl_g () -> &'static str #where_g {
+                    <#self_ty as ::patchit::MixinHeader>::NAME
+                }
+                fn __priority #impl_g () -> i32 #where_g {
+                    <#self_ty as ::patchit::MixinHeader>::PRIORITY
+                }
+                fn __add #impl_g (__m: &mut ::patchit::Mixins) -> ::patchit::Result<()> #where_g {
+                    __m.add::<#self_ty>()?;
+                    ::core::result::Result::Ok(())
+                }
+                ::patchit::__private::inventory::submit! {
+                    ::patchit::MixinEntry { name: __name, priority: __priority, add: __add }
+                }
+            };
+        }
+    } else {
+        quote! {}
+    };
     Ok(quote! {
+        #register
+
         #item
 
         impl #impl_g #self_ty #where_g {

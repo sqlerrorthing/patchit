@@ -1,0 +1,20 @@
+[package]
+name = "patchit-agent-example"
+description = "Example: mixins built into a JVMTI agent, loaded with -agentpath or attached to a running JVM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `rlib` too, so that `cargo test` builds the library (and the `.so`) for
+# the integration tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+patchit = { path = "../patchit" }
+
+[lints.rust]
+missing_debug_implementations = "warn"

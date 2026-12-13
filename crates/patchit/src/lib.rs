@@ -55,6 +55,13 @@
 //! handler whose signature does not fit the target is an error, not
 //! undefined behavior.
 //!
+//! # Running it: the agent
+//!
+//! [`agent!`] turns a `cdylib` into a JVMTI agent that applies the mixins
+//! to classes as they load and retransforms classes that are already
+//! loaded: `java -agentpath:libmymod.so`, or `jcmd <pid> JVMTI.agent_load
+//! libmymod.so` for a running JVM. See the [`agent`](mod@agent) module.
+//!
 //! # Java types
 //!
 //! Handler parameters and return values are Java types: primitives
@@ -118,6 +125,7 @@
 //! process (as `jni::bind_java_type!` does), so a target class loaded by two
 //! class loaders is not supported yet.
 
+pub mod agent;
 mod callback;
 mod error;
 mod mapped;
@@ -131,7 +139,7 @@ pub mod __private;
 pub use callback::{Boxable, CallbackInfo, CallbackInfoReturnable};
 pub use error::{Error, Result};
 pub use mapped::{MemberName, Resolve, TargetNames};
-pub use mixin::{Mixin, MixinBuilder, MixinHeader, Mixins, NativeFn};
+pub use mixin::{Mixin, MixinBuilder, MixinEntry, MixinHeader, Mixins, NativeFn};
 pub use operation::{IntoObject, Operands, Operation};
 pub use types::{FromJni, IntoJni, JavaClass, JavaType, RawRef};
 
