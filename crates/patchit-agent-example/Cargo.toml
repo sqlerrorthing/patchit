@@ -9,7 +9,9 @@ repository.workspace = true
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# `rlib` too, so that `cargo test` builds the library (and the `.so`) for
+# the integration tests.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 patchit = { path = "../patchit" }
