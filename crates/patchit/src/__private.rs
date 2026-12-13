@@ -1,5 +1,6 @@
 //! Items the macros expand to. Not public API.
 
+pub use inventory;
 pub use jni;
 pub use jni::EnvUnowned;
 pub use jni::errors::ThrowRuntimeExAndDefault;
