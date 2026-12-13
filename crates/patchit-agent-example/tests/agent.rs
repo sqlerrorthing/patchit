@@ -50,8 +50,11 @@ fn compile(home: &Path, test: &str) -> PathBuf {
     out
 }
 
-/// The agent library cargo built for this test: `target/<profile>/deps/`
-/// (next to the test binary) or `target/<profile>/`.
+/// The agent library cargo built for this test. Where it lands depends
+/// on cargo's layout (`target/<profile>/deps/`, or
+/// `target/<profile>/build/<pkg>/<hash>/out/` in newer versions), so search
+/// the profile directory (the parent of `deps` or `build` above the test
+/// binary) and take the newest.
 fn agent_lib() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = format!(
@@ -59,12 +62,40 @@ fn agent_lib() -> PathBuf {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
-    exe.ancestors()
-        .skip(1)
-        .take(2)
-        .map(|d| d.join(&name))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| panic!("{name} not built"))
+    let profile = exe
+        .ancestors()
+        .find(|d| {
+            matches!(
+                d.file_name().and_then(|n| n.to_str()),
+                Some("deps" | "build")
+            )
+        })
+        .and_then(Path::parent)
+        .expect("test binary outside a cargo target directory");
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    find(profile, &name, 5, &mut found);
+    found.sort();
+    found
+        .pop()
+        .map(|(_, p)| p)
+        .unwrap_or_else(|| panic!("{name} not built under {}", profile.display()))
+}
+
+fn find(dir: &Path, name: &str, depth: u32, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let Ok(ty) = e.file_type() else { continue };
+        if ty.is_dir() && depth > 0 {
+            find(&path, name, depth - 1, out);
+        } else if ty.is_file() && e.file_name() == name {
+            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                out.push((t, path));
+            }
+        }
+    }
 }
 
 #[test]
