@@ -22,6 +22,18 @@
 //!     static String format(String s) { return "<" + s + ">"; }
 //! }
 //! ```
+//!
+//! The classes are also written to `target/patchit-examples/mixin` (or the
+//! directory given as the first argument), each with an instruction tree
+//! (`.txt`) and, with a JDK, `javap -c -p -v` output (`.javap.txt`):
+//!
+//! - `original/`: `demo/Player` as built;
+//! - `patched/`: the patched `demo/Player` and every class defined with it
+//!   (the runtime classes `patchit/runtime/*` it uses, bridge classes).
+
+// The helpers shared with the `patchit-inject` examples.
+#[path = "../../patchit-inject/examples/common/mod.rs"]
+mod common;
 
 use std::path::PathBuf;
 
@@ -173,11 +185,20 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .transformer()
         .transform(&original, &TransformEnv::define(&h))?
         .expect("demo/Player is a target");
-    for a in &out.applied {
-        println!("{}: {} point(s) in {}", a.injection, a.points, a.method);
-    }
+    common::report(&out);
     // Every native has a handler with the same descriptor.
     mixins.check(&out.natives)?;
+
+    // The original class, then everything the transformation produced.
+    let demo = common::Demo::new("mixin");
+    demo.stage("original").listed(&original);
+    let written = demo.stage("patched").output(&out);
+    println!(
+        "classes written to {}: original demo/Player, patched {}",
+        demo.dir.display(),
+        written.join(", ")
+    );
+    println!();
 
     let Some(home) = java_home() else {
         println!("no JDK found (set JAVA_HOME); stopping before the JVM part");
