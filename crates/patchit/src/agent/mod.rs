@@ -81,7 +81,7 @@
 
 mod hierarchy;
 mod library;
-mod sys;
+pub(crate) mod sys;
 
 pub use library::{Init, init};
 

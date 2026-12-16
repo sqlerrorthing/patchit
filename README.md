@@ -313,15 +313,19 @@ Where the value lives depends on how the class was patched:
   written as bytecode constants (zero/`null`: nothing to do), closures and
   expressions through a native call.
 * **Already loaded** (attach, library mode): JVMTI forbids adding fields on
-  retransformation, so the value goes to a side table in Rust, keyed by the
-  instance (identity hash + weak reference) and created from the default on
-  first access. The accessors find out which case applies per class (once,
-  via `GetFieldID`), so mixin code is the same either way.
+  retransformation (stock HotSpot rejects any schema change, whatever the
+  threads are doing: instances already on the heap have a fixed layout).
+  The value goes to a side table in Rust instead, created from the default
+  on first access. The accessors find out which case applies per class
+  (once, via `GetFieldID`), so mixin code is the same either way.
 
-Trade-off of the side table: slower access (a lock and
-`System.identityHashCode`), values of collected instances are dropped
-lazily, and a reference value that points back to its own instance keeps
-it alive (a global reference).
+The side table keys instances by JVMTI object tags (an environment of its
+own, `SetTag`/`GetTag`; the field-id cache is keyed by class tags) in
+sharded maps, and drops values when the JVM reports the instance
+collected (`ObjectFree`). Where tagging is not available it falls back to
+`System.identityHashCode` plus weak references. Either way a reference
+value is held by a global reference, so a value that points back to its own
+instance keeps it alive.
 
 ## Mappings at compile time
 

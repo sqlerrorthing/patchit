@@ -16,11 +16,15 @@
 //! class they look the field up once (`GetFieldID`) and remember the answer,
 //! so code works the same whichever way the class was patched.
 //!
-//! **Side table caveats.** A reference value kept there is held by a JNI
-//! global reference, so a value that (directly or not) points back to its
-//! own instance keeps that instance alive. Values of collected instances
-//! are dropped lazily (on later inserts). Lookups take a lock and call
-//! `System.identityHashCode`, so they are slower than a field access.
+//! **The side table** keys instances by JVMTI object tags, from a JVMTI
+//! environment of its own (`SetTag`/`GetTag`, sharded maps; classes are
+//! tagged too, for the field id cache). Values are dropped once the JVM
+//! reports their instance collected (`ObjectFree`). Without JVMTI tagging
+//! (or with `PATCHIT_UNIQUE_NO_TAGS` set) it falls back to
+//! `System.identityHashCode` plus weak references, swept lazily; see
+//! [`uses_object_tags`]. A reference value is held by a JNI global
+//! reference either way, so a value that (directly or not) points back to
+//! its own instance keeps that instance alive.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -169,6 +173,9 @@ fn from_jvalue<A: Copy + 'static>(v: JValueOwned<'_>) -> A {
 
 /// Where the unique field `spec` of `obj` lives (and its field id).
 fn lookup(env: &mut Env<'_>, obj: &JObject<'_>, spec: &UniqueSpec) -> Result<Option<JFieldID>> {
+    if let Some(t) = tags(env) {
+        return t.lookup(env, obj, spec);
+    }
     let key = (spec.name, spec.desc);
     let class = env.get_object_class(obj)?;
     let found = {
@@ -189,13 +196,7 @@ fn lookup(env: &mut Env<'_>, obj: &JObject<'_>, spec: &UniqueSpec) -> Result<Opt
     let id = match found {
         Some(id) => id,
         None => {
-            let sig = jni::signature::RuntimeFieldSignature::from_str(spec.desc)?;
-            let id =
-                match env.get_field_id(&class, JNIString::from(spec.name), sig.field_signature()) {
-                    Ok(id) => Some(id),
-                    Err(jni::errors::Error::FieldNotFound { .. }) => None,
-                    Err(e) => return Err(e.into()),
-                };
+            let id = field_id(env, &class, spec)?;
             let weak = env.new_weak_ref(&class)?;
             FIELDS
                 .lock()
@@ -339,14 +340,25 @@ where
             from_jvalue(v)
         }
         None => {
-            let hash = identity_hash(env, obj)?;
-            match side_get::<T::Abi>(env, key, hash, obj)? {
-                Some(a) => a,
-                None => {
-                    // Outside the lock: the default may run Java code.
-                    let a = default(env)?.into_abi();
-                    let slot = to_slot(env, a)?;
-                    side_put::<T::Abi>(env, key, hash, obj, slot, true)?.unwrap_or(a)
+            if let Some(t) = tags(env) {
+                match t.get::<T::Abi>(env, obj, key)? {
+                    Some(a) => a,
+                    None => {
+                        // Outside the lock: the default may run Java code.
+                        let a = default(env)?.into_abi();
+                        let slot = to_slot(env, a)?;
+                        t.put::<T::Abi>(env, obj, key, slot, true)?.unwrap_or(a)
+                    }
+                }
+            } else {
+                let hash = identity_hash(env, obj)?;
+                match side_get::<T::Abi>(env, key, hash, obj)? {
+                    Some(a) => a,
+                    None => {
+                        let a = default(env)?.into_abi();
+                        let slot = to_slot(env, a)?;
+                        side_put::<T::Abi>(env, key, hash, obj, slot, true)?.unwrap_or(a)
+                    }
                 }
             }
         }
@@ -390,9 +402,14 @@ pub fn set<T: IntoJni>(
             unsafe { env.set_field_unchecked(obj, id, v)? };
         }
         None => {
-            let hash = identity_hash(env, obj)?;
             let slot = to_slot(env, a)?;
-            side_put::<T::Abi>(env, (spec.name, spec.desc), hash, obj, slot, false)?;
+            let key = (spec.name, spec.desc);
+            if let Some(t) = tags(env) {
+                t.put::<T::Abi>(env, obj, key, slot, false)?;
+            } else {
+                let hash = identity_hash(env, obj)?;
+                side_put::<T::Abi>(env, key, hash, obj, slot, false)?;
+            }
         }
     }
     Ok(())
@@ -408,4 +425,256 @@ fn check_type<T: crate::JavaType>(spec: &UniqueSpec) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+// ---- JVMTI object tags ----
+//
+// The preferred side table: each instance (and each class, for the field
+// id cache) gets a JVMTI tag from an environment of our own, which the JVM
+// keeps with the object. A tag is a key into sharded Rust maps; `ObjectFree`
+// reports collected tags, which are dropped on the next access (the event
+// may not call JNI, and dropping a value deletes a global reference).
+
+use crate::agent::sys::{Capabilities, EventCallbacks, JVMTI_EVENT_OBJECT_FREE, Jvmti, jvmtiEnv};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+const SHARDS: usize = 16;
+
+enum Record {
+    /// An instance: its unique fields kept in the side table.
+    Object(Vec<(Key, Slot)>),
+    /// A class: per unique field, its field id or `None` (side table).
+    Class(Vec<(Key, Option<JFieldID>)>),
+}
+
+struct Tags {
+    jvmti: Jvmti,
+    next: AtomicI64,
+    /// Held while giving an object its tag, so two threads agree on one.
+    assign: Mutex<()>,
+    shards: [Mutex<HashMap<i64, Record>>; SHARDS],
+}
+
+/// Tags of collected objects, filled by `ObjectFree`. Never held while
+/// calling JVMTI, so the event (which can run on a thread inside
+/// `GetTag`/`SetTag`) cannot deadlock.
+static FREED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+unsafe extern "system" fn object_free(_: *mut jvmtiEnv, tag: jni::sys::jlong) {
+    if let Ok(mut f) = FREED.lock() {
+        f.push(tag);
+    }
+}
+
+/// `None` when the JVM offers no JVMTI tagging: the identity-hash table is
+/// used then.
+static TAGS: OnceLock<Option<Tags>> = OnceLock::new();
+
+fn tags(env: &Env<'_>) -> Option<&'static Tags> {
+    TAGS.get_or_init(|| Tags::new(env)).as_ref()
+}
+
+impl Tags {
+    fn new(env: &Env<'_>) -> Option<Tags> {
+        if std::env::var_os("PATCHIT_UNIQUE_NO_TAGS").is_some() {
+            return None;
+        }
+        let vm = env.get_java_vm().ok()?;
+        // Safety: a valid JavaVM. A new environment of our own: its tags
+        // and callbacks are independent of any agent's (ours included).
+        let jvmti = unsafe { Jvmti::from_vm(vm.get_raw()) }.ok()?;
+        let potential = jvmti.potential_capabilities().ok()?;
+        let mut caps = Capabilities::default();
+        caps.set(Capabilities::CAN_TAG_OBJECTS)
+            .set(Capabilities::CAN_GENERATE_OBJECT_FREE_EVENTS);
+        if !potential.has(Capabilities::CAN_TAG_OBJECTS)
+            || !potential.has(Capabilities::CAN_GENERATE_OBJECT_FREE_EVENTS)
+        {
+            return None;
+        }
+        jvmti.add_capabilities(&caps).ok()?;
+        let mut cb = EventCallbacks::default();
+        cb.object_free(object_free);
+        jvmti.set_event_callbacks(&cb).ok()?;
+        jvmti.set_event_mode(true, JVMTI_EVENT_OBJECT_FREE).ok()?;
+        Some(Tags {
+            jvmti,
+            next: AtomicI64::new(1),
+            assign: Mutex::new(()),
+            shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+        })
+    }
+
+    fn shard(&self, tag: i64) -> &Mutex<HashMap<i64, Record>> {
+        &self.shards[(tag as u64 % SHARDS as u64) as usize]
+    }
+
+    /// Drops the records of collected objects.
+    fn drain(&self) {
+        let freed = std::mem::take(&mut *FREED.lock().unwrap());
+        for t in freed {
+            let r = self.shard(t).lock().unwrap().remove(&t);
+            drop(r);
+        }
+    }
+
+    /// The tag of `obj`; with `create`, a new one if it has none.
+    fn tag(&self, obj: jni::sys::jobject, create: bool) -> Result<i64> {
+        let t = self.jvmti.get_tag(obj).map_err(tag_err)?;
+        if t != 0 || !create {
+            return Ok(t);
+        }
+        let _g = self.assign.lock().unwrap();
+        let t = self.jvmti.get_tag(obj).map_err(tag_err)?;
+        if t != 0 {
+            return Ok(t);
+        }
+        let t = self.next.fetch_add(1, Ordering::Relaxed);
+        self.jvmti.set_tag(obj, t).map_err(tag_err)?;
+        Ok(t)
+    }
+
+    fn lookup(
+        &self,
+        env: &mut Env<'_>,
+        obj: &JObject<'_>,
+        spec: &UniqueSpec,
+    ) -> Result<Option<JFieldID>> {
+        self.drain();
+        let key = (spec.name, spec.desc);
+        let class = env.get_object_class(obj)?;
+        let t = self.tag(class.as_raw(), true)?;
+        let cached = match self.shard(t).lock().unwrap().get(&t) {
+            Some(Record::Class(list)) => list.iter().find(|(k, _)| *k == key).map(|(_, id)| *id),
+            _ => None,
+        };
+        let id = match cached {
+            Some(id) => id,
+            None => {
+                // Outside the lock: GetFieldID may initialize the class.
+                let id = field_id(env, &class, spec)?;
+                let mut shard = self.shard(t).lock().unwrap();
+                let r = shard.entry(t).or_insert_with(|| Record::Class(Vec::new()));
+                if let Record::Class(list) = r {
+                    if !list.iter().any(|(k, _)| *k == key) {
+                        list.push((key, id));
+                    }
+                }
+                id
+            }
+        };
+        env.delete_local_ref(class);
+        Ok(id)
+    }
+
+    fn get<A: Copy + 'static>(
+        &self,
+        env: &mut Env<'_>,
+        obj: &JObject<'_>,
+        key: Key,
+    ) -> Result<Option<A>> {
+        let t = self.tag(obj.as_raw(), false)?;
+        if t == 0 {
+            return Ok(None);
+        }
+        let shard = self.shard(t).lock().unwrap();
+        match shard.get(&t) {
+            Some(Record::Object(list)) => match list.iter().find(|(k, _)| *k == key) {
+                Some((_, s)) => from_slot(env, s).map(Some),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// As [`side_put`].
+    fn put<A: Copy + 'static>(
+        &self,
+        env: &mut Env<'_>,
+        obj: &JObject<'_>,
+        key: Key,
+        value: Slot,
+        keep: bool,
+    ) -> Result<Option<A>> {
+        let t = self.tag(obj.as_raw(), true)?;
+        let mut shard = self.shard(t).lock().unwrap();
+        let r = shard.entry(t).or_insert_with(|| Record::Object(Vec::new()));
+        let Record::Object(list) = r else {
+            return Err(Error::msg("a class object cannot have unique fields"));
+        };
+        match list.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, s)) if keep => from_slot(env, s).map(Some),
+            Some((_, s)) => {
+                *s = value;
+                Ok(None)
+            }
+            None => {
+                list.push((key, value));
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn tag_err(e: crate::agent::sys::JvmtiError) -> Error {
+    Error::msg(format!("JVMTI tags: {e}"))
+}
+
+fn field_id(env: &mut Env<'_>, class: &JClass<'_>, spec: &UniqueSpec) -> Result<Option<JFieldID>> {
+    let sig = jni::signature::RuntimeFieldSignature::from_str(spec.desc)?;
+    match env.get_field_id(class, JNIString::from(spec.name), sig.field_signature()) {
+        Ok(id) => Ok(Some(id)),
+        Err(jni::errors::Error::FieldNotFound { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Which side table is in use: JVMTI object tags (`true`), or the
+/// fallback keyed by `System.identityHashCode` (`false`, when the JVM
+/// offers no tagging or `PATCHIT_UNIQUE_NO_TAGS` is set).
+pub fn uses_object_tags(env: &Env<'_>) -> bool {
+    tags(env).is_some()
+}
+
+/// Number of values in the side table (one per instance and field). Values
+/// of collected instances are not counted, except, with object tags, ones
+/// the JVM has not reported yet.
+#[doc(hidden)]
+pub fn side_table_len(env: &Env<'_>) -> usize {
+    match tags(env) {
+        Some(t) => {
+            t.drain();
+            t.shards
+                .iter()
+                .map(|s| {
+                    s.lock()
+                        .unwrap()
+                        .values()
+                        .map(|r| match r {
+                            Record::Object(v) => v.len(),
+                            Record::Class(_) => 0,
+                        })
+                        .sum::<usize>()
+                })
+                .sum()
+        }
+        None => {
+            let side = SIDE.lock().unwrap();
+            side.as_ref()
+                .map(|s| {
+                    let mut objs = 0;
+                    for per_hash in s.map.values() {
+                        for list in per_hash.values() {
+                            for e in list {
+                                if !e.obj.is_garbage_collected(env).unwrap_or(true) {
+                                    objs += 1;
+                                }
+                            }
+                        }
+                    }
+                    objs
+                })
+                .unwrap_or(0)
+        }
+    }
 }
