@@ -28,6 +28,18 @@
 //! options, add hand-written [`ClassEditor`](patchit_inject::edit::ClassEditor)
 //! transforms, and so on.
 //!
+//! # Library mode
+//!
+//! Instead of the JVM loading the library as an agent, host code can load
+//! it (`dlopen`/`LoadLibrary`, `System.load`, an injector) and start it
+//! with a JVM it already has: [`library!`](macro@crate::library) exports
+//! `patchit_init(JavaVM*, options, context)` and
+//! `patchit_init_env(JNIEnv*, options, context)`, where `context` is any
+//! instance of the host's, read in the setup with
+//! [`AgentBuilder::context`]. A hand-written export (e.g. a Java `native`
+//! method that passes objects) calls [`init`] with a closure instead. The
+//! agent then works as if attached.
+//!
 //! # What the agent does
 //!
 //! * **Classes loaded after the agent** are patched in `ClassFileLoadHook`
@@ -59,10 +71,18 @@
 //! patched class) and `quiet` (only errors).
 
 mod hierarchy;
+mod library;
 mod sys;
 
+pub use library::{Init, init};
+
+#[doc(hidden)]
+pub mod __library {
+    pub use super::library::{init_env, init_vm};
+}
+
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, c_char, c_uchar};
+use std::ffi::{CStr, c_char, c_uchar, c_void};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -96,6 +116,19 @@ pub enum LogLevel {
     Verbose,
 }
 
+/// How the agent was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadMode {
+    /// `-agentpath` at JVM startup (`Agent_OnLoad`).
+    Startup,
+    /// Attached to a running JVM by `jcmd`/the Attach API (`Agent_OnAttach`).
+    Attach,
+    /// Loaded as a plain library by host code that passed the JVM in:
+    /// [`init`], or `patchit_init`/`patchit_init_env` of
+    /// [`library!`](macro@crate::library).
+    Library,
+}
+
 /// Configures the agent: which mixins and transforms it applies. Passed to
 /// the setup function of [`agent!`](macro@crate::agent).
 pub struct AgentBuilder {
@@ -103,7 +136,8 @@ pub struct AgentBuilder {
     transforms: HashMap<String, Vec<RawTransform>>,
     options: String,
     log: LogLevel,
-    attached: bool,
+    mode: LoadMode,
+    context: *mut c_void,
 }
 
 impl fmt::Debug for AgentBuilder {
@@ -113,19 +147,21 @@ impl fmt::Debug for AgentBuilder {
             .field("transforms", &self.transforms.keys().collect::<Vec<_>>())
             .field("options", &self.options)
             .field("log", &self.log)
-            .field("attached", &self.attached)
+            .field("mode", &self.mode)
+            .field("context", &self.context)
             .finish()
     }
 }
 
 impl AgentBuilder {
-    fn new(options: String, attached: bool) -> Self {
+    fn new(options: String, mode: LoadMode, context: *mut c_void) -> Self {
         let mut b = AgentBuilder {
             mixins: Mixins::new(),
             transforms: HashMap::new(),
             options,
             log: LogLevel::Normal,
-            attached,
+            mode,
+            context,
         };
         if b.flag("verbose") {
             b.log = LogLevel::Verbose;
@@ -158,10 +194,36 @@ impl AgentBuilder {
         self.option(key).is_some()
     }
 
-    /// Whether the agent is being attached to a running JVM
-    /// (`Agent_OnAttach`) rather than loaded at startup.
+    /// Whether the agent starts in a JVM that is already running
+    /// (attached, or initialized by host code as a library) rather than
+    /// loaded at startup.
     pub fn is_attach(&self) -> bool {
-        self.attached
+        self.mode != LoadMode::Startup
+    }
+
+    /// How the agent was started.
+    pub fn load_mode(&self) -> LoadMode {
+        self.mode
+    }
+
+    /// The `context` pointer the host passed to `patchit_init` /
+    /// `patchit_init_env` (see [`library!`](macro@crate::library)); null in
+    /// the other modes. What it points to is up to the host and the library
+    /// to agree on, e.g. a struct with the host's settings:
+    ///
+    /// ```ignore
+    /// #[repr(C)]
+    /// struct HostConfig { editor: bool }
+    ///
+    /// let cfg = agent.context().cast::<HostConfig>();
+    /// // Safety: the host passes a `HostConfig` (or null).
+    /// if let Some(cfg) = unsafe { cfg.as_ref() } { /* ... */ }
+    /// ```
+    ///
+    /// The pointer is only used during setup: keep a copy of what it points
+    /// to, not the pointer, if the host may free it after `patchit_init`.
+    pub fn context(&self) -> *mut c_void {
+        self.context
     }
 
     pub fn log_level(&mut self, level: LogLevel) -> &mut Self {
@@ -640,25 +702,44 @@ unsafe extern "system" fn vm_init(
     }
 }
 
-fn start(
-    vm: *mut jni::sys::JavaVM,
-    options: *const c_char,
-    attached: bool,
-    setup: fn(&mut AgentBuilder) -> Result<()>,
-) -> Result<&'static Agent> {
-    let options = if options.is_null() {
+/// The option string of a C caller (null = none).
+///
+/// # Safety
+///
+/// `options` is null or a NUL terminated string.
+unsafe fn c_options(options: *const c_char) -> String {
+    if options.is_null() {
         String::new()
     } else {
-        // Safety: the JVM's option string.
+        // Safety: see above.
         unsafe { CStr::from_ptr(options) }
             .to_string_lossy()
             .into_owned()
-    };
+    }
+}
+
+fn start(
+    vm: *mut jni::sys::JavaVM,
+    options: String,
+    mode: LoadMode,
+    context: *mut c_void,
+    setup: impl FnOnce(&mut AgentBuilder) -> Result<()>,
+) -> Result<&'static Agent> {
     // Safety: the JVM passed `vm`.
     let jvmti = unsafe { Jvmti::from_vm(vm) }
         .map_err(|e| Error::msg(format!("no JVMTI 1.2 environment (GetEnv: {e})")))?;
     let jvmti_err =
         |what: &'static str| move |e: sys::JvmtiError| Error::msg(format!("{what}: {e}"));
+    if mode == LoadMode::Library {
+        // Classes defined before the live phase are retransformed on
+        // VMInit, which only an `-agentpath` agent sees.
+        let phase = jvmti.phase().map_err(jvmti_err("GetPhase"))?;
+        if phase != sys::JVMTI_PHASE_LIVE {
+            return Err(Error::msg(
+                "the JVM is still starting; initialize the library once it runs",
+            ));
+        }
+    }
 
     let mut caps = Capabilities::default();
     caps.set(Capabilities::CAN_RETRANSFORM_CLASSES);
@@ -672,7 +753,7 @@ fn start(
         .add_capabilities(&caps)
         .map_err(jvmti_err("AddCapabilities"))?;
 
-    let mut b = AgentBuilder::new(options, attached);
+    let mut b = AgentBuilder::new(options, mode, context);
     setup(&mut b)?;
     let AgentBuilder {
         mixins,
@@ -711,7 +792,7 @@ fn start(
             .set_event_mode(true, ev)
             .map_err(jvmti_err("SetEventNotificationMode"))?;
     }
-    if !attached {
+    if mode == LoadMode::Startup {
         jvmti
             .set_event_mode(true, sys::JVMTI_EVENT_VM_INIT)
             .map_err(jvmti_err("SetEventNotificationMode"))?;
@@ -728,7 +809,11 @@ fn start(
         agent,
         Normal,
         "agent {}: {} patch(es) for {} class(es){}",
-        if attached { "attached" } else { "loaded" },
+        match mode {
+            LoadMode::Startup => "loaded",
+            LoadMode::Attach => "attached",
+            LoadMode::Library => "initialized by the host",
+        },
         agent.mixins.transformer().patches().len()
             + agent.transforms.values().map(Vec::len).sum::<usize>(),
         targets.len(),
@@ -752,7 +837,11 @@ pub unsafe fn on_load(
     options: *const c_char,
     setup: fn(&mut AgentBuilder) -> Result<()>,
 ) -> jint {
-    match catch_unwind(AssertUnwindSafe(|| start(vm, options, false, setup))) {
+    // Safety: the JVM's option string.
+    let options = unsafe { c_options(options) };
+    match catch_unwind(AssertUnwindSafe(|| {
+        start(vm, options, LoadMode::Startup, std::ptr::null_mut(), setup)
+    })) {
         Ok(Ok(_)) => 0,
         Ok(Err(e)) => {
             error(format!("cannot start the agent: {e}"));
@@ -778,10 +867,15 @@ pub unsafe fn on_attach(
     options: *const c_char,
     setup: fn(&mut AgentBuilder) -> Result<()>,
 ) -> jint {
+    // Safety: the JVM's option string.
+    let options = unsafe { c_options(options) };
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let agent = match AGENT.get() {
-            Some(a) => a,
-            None => start(vm, options, true, setup)?,
+        let agent = {
+            let _g = library::START.lock().unwrap_or_else(|e| e.into_inner());
+            match AGENT.get() {
+                Some(a) => a,
+                None => start(vm, options, LoadMode::Attach, std::ptr::null_mut(), setup)?,
+            }
         };
         // Safety: `vm` is the JVM's.
         let jvm = unsafe { jni::JavaVM::from_raw(vm.cast()) };

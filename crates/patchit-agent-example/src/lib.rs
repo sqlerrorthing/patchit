@@ -15,10 +15,25 @@
 //! The whole agent is the [`patchit::agent!`] line at the end: it exports
 //! `Agent_OnLoad`/`Agent_OnAttach`, which build the patches with [`setup`]
 //! and install them.
+//!
+//! The same library also works in the **library mode**: a host loads it
+//! itself and hands it the JVM.
+//!
+//! * [`patchit::library!`] exports `patchit_init(JavaVM*, options,
+//!   context)` and `patchit_init_env(JNIEnv*, options, context)` for native
+//!   hosts (a launcher, an injector); `context` points to a [`HostConfig`].
+//! * [`Java_demo_Host_init`] is `demo.Host.init(String, Config)` for a Java
+//!   host that did `System.load`: it passes a `Config` object.
+//!
+//! ```text
+//! java -cp /tmp/demo demo.Main host $PWD/target/debug/libpatchit_agent_example.so
+//! ```
 
 use patchit::Result;
 use patchit::agent::AgentBuilder;
 use patchit::inject::{At, ClassEditor};
+use patchit::jni::errors::ThrowRuntimeExAndDefault;
+use patchit::jni::{EnvUnowned, jni_sig, jni_str};
 use patchit::prelude::*;
 
 patchit::java_class! {
@@ -76,11 +91,27 @@ impl LateMixin {
     }
 }
 
+/// What a native host passes as `context` to `patchit_init`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HostConfig {
+    /// Whether to apply the hand-written `Shop` transform.
+    pub editor: bool,
+}
+
 /// Every mixin of this library, plus a hand-written transform (skipped with
-/// the `no-editor` option).
+/// the `no-editor` option, or a [`HostConfig`] with `editor: false`).
 fn setup(agent: &mut AgentBuilder) -> Result<()> {
+    // Safety: native hosts pass a `HostConfig` (or null) as the context;
+    // the other modes have none.
+    let cfg = unsafe { agent.context().cast::<HostConfig>().as_ref() }.copied();
+    let editor = cfg.is_none_or(|c| c.editor);
+    patches(agent, editor)
+}
+
+fn patches(agent: &mut AgentBuilder, editor: bool) -> Result<()> {
     agent.add_all()?;
-    if !agent.flag("no-editor") {
+    if editor && !agent.flag("no-editor") {
         // Shop.price() returns twice as much.
         agent.transform("demo/Shop", |bytes, env| {
             let mut e = ClassEditor::parse(bytes)?;
@@ -97,3 +128,32 @@ fn setup(agent: &mut AgentBuilder) -> Result<()> {
 }
 
 patchit::agent!(setup = setup);
+
+patchit::library!(setup = setup);
+
+/// `static native void demo.Host.init(String options, Host.Config config)`:
+/// a Java host starts the patches and passes its settings as an object.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_demo_Host_init<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    options: JString<'local>,
+    config: JObject<'local>,
+) {
+    env.with_env(|env| -> Result<()> {
+        let options = options.mutf8_chars(env)?.to_string();
+        let editor = if config.is_null() {
+            true
+        } else {
+            env.get_field(
+                &config,
+                jni_str!(jni = patchit::jni, "editor"),
+                jni_sig!(jni = patchit::jni, "Z"),
+            )?
+            .z()?
+        };
+        patchit::agent::init(env, &options, |agent| patches(agent, editor))?;
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}

@@ -1,6 +1,6 @@
 [package]
 name = "patchit-agent-example"
-description = "Example: mixins built into a JVMTI agent, loaded with -agentpath or attached to a running JVM"
+description = "Example: mixins built into a JVMTI agent, loaded with -agentpath, attached to a running JVM, or started by a host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 patchit = { path = "../patchit" }
+
+[dev-dependencies]
+jni = { version = "=0.22.4", features = ["invocation"] }
+libloading = "0.8"
 
 [lints.rust]
 missing_debug_implementations = "warn"

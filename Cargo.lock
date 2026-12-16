@@ -183,6 +183,8 @@ dependencies = [
 name = "patchit-agent-example"
 version = "0.1.0"
 dependencies = [
+ "jni",
+ "libloading",
  "patchit",
 ]
 
