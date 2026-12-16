@@ -386,7 +386,34 @@ attach) is transformed as on load, so its natives stay bound.
 `crates/patchit-agent-example/tests/agent.rs` runs both ways in a real JVM
 (`-Xverify:all -Xcheck:jni`), attaching twice with `jcmd`.
 
-### Library mode: the host passes the JVM
+### Library mode: a mod that gets the JVM
+
+A mod can own its initialization: its modules register their mixins
+when the library loads (no JVM needed), and once the mod has the JVM it
+passes it to patchit, which installs them:
+
+```rust
+use patchit::agent::AgentBuilder;
+
+// When the library loads (a constructor, DllMain, the mod's own init):
+let mut patches = AgentBuilder::new();
+combat::register(&mut patches)?;   // patches.add::<DamageMixin>()?; patches.transform(..);
+hud::register(&mut patches)?;
+
+// Later, with the JVM:
+patches.install(&jvm)?;            // jni::JavaVM; or install_raw(JavaVM*), install_env(&mut Env)
+```
+
+`install` attaches the calling thread if needed, retransforms the loaded
+targets and patches the rest as they load. One install per process (a
+second one is an error). Install once the JVM runs, from a thread that may
+call Java (on Windows not inside `DllMain`: start a thread there). In a
+load-time constructor add mixins by type: `add_all()` reads a registry
+filled by constructors too, in no set order. See
+`crates/patchit-agent-example/src/modded.rs` (modules registered in a
+`#[ctor]`, `mod_start(JavaVM*)` export) and `tests/mod_host.rs`.
+
+### Library mode: ready-made exports
 
 The agent can also be started by host code that loads the `cdylib` itself
 (a launcher, an injector, a Java class after `System.load`) and hands it

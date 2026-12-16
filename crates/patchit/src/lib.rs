@@ -60,10 +60,12 @@
 //! [`agent!`] turns a `cdylib` into a JVMTI agent that applies the mixins
 //! to classes as they load and retransforms classes that are already
 //! loaded: `java -agentpath:libmymod.so`, or `jcmd <pid> JVMTI.agent_load
-//! libmymod.so` for a running JVM. [`library!`] (or [`agent::init`]) is
-//! the library mode: host code that loaded the `cdylib` itself passes the
-//! JVM (and any instance of its own) and the mixins start from that. See
-//! the [`agent`](mod@agent) module.
+//! libmymod.so` for a running JVM. In the library mode a mod registers
+//! its mixins from its own initialization into an
+//! [`agent::AgentBuilder::new`] and passes the JVM to
+//! [`install`](agent::AgentBuilder::install) once it has it; [`library!`]
+//! and [`agent::init`] are ready-made entry points for hosts. See the
+//! [`agent`](mod@agent) module.
 //!
 //! # Java types
 //!

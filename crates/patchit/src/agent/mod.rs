@@ -30,8 +30,13 @@
 //!
 //! # Library mode
 //!
-//! Instead of the JVM loading the library as an agent, host code can load
-//! it (`dlopen`/`LoadLibrary`, `System.load`, an injector) and start it
+//! A mod can fill an [`AgentBuilder::new`] from its own module
+//! initialization, before any JVM is known, and hand the JVM over later
+//! with [`AgentBuilder::install`] (or `install_raw(JavaVM*)`,
+//! `install_env(&mut Env)`).
+//!
+//! For ready-made exports instead: host code can load the library
+//! (`dlopen`/`LoadLibrary`, `System.load`, an injector) and start it
 //! with a JVM it already has: [`library!`](macro@crate::library) exports
 //! `patchit_init(JavaVM*, options, context)` and
 //! `patchit_init_env(JNIEnv*, options, context)`, where `context` is any
@@ -153,8 +158,34 @@ impl fmt::Debug for AgentBuilder {
     }
 }
 
+impl Default for AgentBuilder {
+    fn default() -> Self {
+        AgentBuilder::new()
+    }
+}
+
 impl AgentBuilder {
-    fn new(options: String, mode: LoadMode, context: *mut c_void) -> Self {
+    /// An empty builder for the library mode, to fill from the mod's own
+    /// code (each module adding its mixins) before the JVM is known, then
+    /// [`install`](Self::install) once the JVM is handed over:
+    ///
+    /// ```ignore
+    /// // When the mod loads: its modules register their mixins.
+    /// let mut patches = AgentBuilder::new();
+    /// combat::register(&mut patches)?;   // patches.add::<DamageMixin>()?; ...
+    /// hud::register(&mut patches)?;
+    ///
+    /// // Later, when the mod gets the JVM:
+    /// patches.install(&jvm)?;
+    /// ```
+    ///
+    /// Needs no JVM: nothing touches the JVM before `install`. Log level
+    /// [`LogLevel::Normal`], no options (see [`set_options`](Self::set_options)).
+    pub fn new() -> Self {
+        AgentBuilder::with(String::new(), LoadMode::Library, std::ptr::null_mut())
+    }
+
+    fn with(options: String, mode: LoadMode, context: *mut c_void) -> Self {
         let mut b = AgentBuilder {
             mixins: Mixins::new(),
             transforms: HashMap::new(),
@@ -169,6 +200,18 @@ impl AgentBuilder {
             b.log = LogLevel::Quiet;
         }
         b
+    }
+
+    /// Sets the option string (as an agent's `key=value,flag` options) and
+    /// the log level it names (`verbose`, `quiet`).
+    pub fn set_options(&mut self, options: &str) -> &mut Self {
+        self.options = options.to_owned();
+        if self.flag("verbose") {
+            self.log = LogLevel::Verbose;
+        } else if self.flag("quiet") {
+            self.log = LogLevel::Quiet;
+        }
+        self
     }
 
     /// The agent's option string, as given on the command line.
@@ -725,6 +768,19 @@ fn start(
     context: *mut c_void,
     setup: impl FnOnce(&mut AgentBuilder) -> Result<()>,
 ) -> Result<&'static Agent> {
+    let mut b = AgentBuilder::with(options, mode, context);
+    setup(&mut b)?;
+    // Safety: the caller's `vm`.
+    unsafe { start_with(vm, b) }
+}
+
+/// Starts the agent configured by `b`, in the mode `b.mode`.
+///
+/// # Safety
+///
+/// `vm` is a live JVM.
+unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'static Agent> {
+    let mode = b.mode;
     // Safety: the JVM passed `vm`.
     let jvmti = unsafe { Jvmti::from_vm(vm) }
         .map_err(|e| Error::msg(format!("no JVMTI 1.2 environment (GetEnv: {e})")))?;
@@ -753,8 +809,6 @@ fn start(
         .add_capabilities(&caps)
         .map_err(jvmti_err("AddCapabilities"))?;
 
-    let mut b = AgentBuilder::new(options, mode, context);
-    setup(&mut b)?;
     let AgentBuilder {
         mixins,
         transforms,

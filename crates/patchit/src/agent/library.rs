@@ -9,7 +9,10 @@ use std::sync::Mutex;
 use jni::Env;
 use jni::sys::jint;
 
-use super::{AGENT, AgentBuilder, LoadMode, LogLevel, c_options, error, start, with_env};
+use super::{
+    AGENT, Agent, AgentBuilder, LoadMode, LogLevel, c_options, error, start, start_with, with_env,
+};
+use crate::error::Error;
 use crate::error::Result;
 
 /// Serializes starting the agent, so that two hosts (or a host and
@@ -91,6 +94,10 @@ where
             }
         }
     };
+    finish(agent, env, started)
+}
+
+fn finish(agent: &'static Agent, env: &mut Env<'_>, started: bool) -> Result<Init> {
     let retransformed = agent.retransform_loaded(env)?;
     if agent.log >= LogLevel::Verbose {
         eprintln!("[patchit] retransformed {retransformed} loaded class(es)");
@@ -99,6 +106,61 @@ where
         started,
         retransformed,
     })
+}
+
+// Safety: the only field that is not `Send` is `context`, an opaque
+// pointer of the host's that patchit never dereferences (only hands back
+// to the setup, see `AgentBuilder::context`).
+unsafe impl Send for AgentBuilder {}
+
+impl AgentBuilder {
+    /// Starts patching with these mixins and transforms in the JVM `vm`:
+    /// the library mode, for a mod that filled the builder itself (see
+    /// [`AgentBuilder::new`]) and now has the JVM. Attaches the calling
+    /// thread if needed.
+    ///
+    /// Classes already loaded are retransformed, classes loaded later are
+    /// patched as they load, as with an attached agent.
+    ///
+    /// There is one agent per process: if one already runs (an earlier
+    /// `install`, [`init`], `-agentpath`, attach), this is an error and
+    /// nothing changes. Call it on a thread that may run Java code, once
+    /// the JVM runs: on Windows never inside `DllMain`; start a thread
+    /// there and install from it.
+    pub fn install(self, vm: &jni::JavaVM) -> Result<Init> {
+        vm.attach_current_thread(|env| self.install_env(env))
+    }
+
+    /// [`install`](Self::install) with a raw `JavaVM*`, e.g. from a host
+    /// written in C or another `jni` version.
+    ///
+    /// # Safety
+    ///
+    /// `vm` is a live JVM.
+    pub unsafe fn install_raw(self, vm: *mut jni::sys::JavaVM) -> Result<Init> {
+        if vm.is_null() {
+            return Err(Error::msg("the JavaVM is null"));
+        }
+        // Safety: see above.
+        let vm = unsafe { jni::JavaVM::from_raw(vm) };
+        self.install(&vm)
+    }
+
+    /// [`install`](Self::install) with the calling thread's [`Env`], e.g.
+    /// inside a native method.
+    pub fn install_env(mut self, env: &mut Env<'_>) -> Result<Init> {
+        let agent = {
+            let _g = START.lock().unwrap_or_else(|e| e.into_inner());
+            if AGENT.get().is_some() {
+                return Err(Error::msg("patchit is already running in this process"));
+            }
+            let vm = env.get_java_vm()?;
+            self.mode = LoadMode::Library;
+            // Safety: the JVM of a live `Env`.
+            unsafe { start_with(vm.get_raw(), self)? }
+        };
+        finish(agent, env, true)
+    }
 }
 
 /// `patchit_init`. Called by [`library!`](macro@crate::library).

@@ -25,9 +25,16 @@
 //! * [`Java_demo_Host_init`] is `demo.Host.init(String, Config)` for a Java
 //!   host that did `System.load`: it passes a `Config` object.
 //!
+//! * [`modded`]: the library as a mod. Its modules register their mixins
+//!   when the library loads, into an [`AgentBuilder::new`]; the host later
+//!   calls `mod_start(JavaVM*)`, which hands the JVM to
+//!   [`AgentBuilder::install_raw`].
+//!
 //! ```text
 //! java -cp /tmp/demo demo.Main host $PWD/target/debug/libpatchit_agent_example.so
 //! ```
+
+pub mod modded;
 
 use patchit::Result;
 use patchit::agent::AgentBuilder;
@@ -112,19 +119,23 @@ fn setup(agent: &mut AgentBuilder) -> Result<()> {
 fn patches(agent: &mut AgentBuilder, editor: bool) -> Result<()> {
     agent.add_all()?;
     if editor && !agent.flag("no-editor") {
-        // Shop.price() returns twice as much.
-        agent.transform("demo/Shop", |bytes, env| {
-            let mut e = ClassEditor::parse(bytes)?;
-            if !env.can_add_members {
-                e = e.retransform();
-            }
-            e.method("price()I")?.before(At::return_(), |c| {
-                c.iconst(2).imul();
-            })?;
-            Ok(e.finish(env.hierarchy)?)
-        });
+        shop_transform(agent);
     }
     Ok(())
+}
+
+/// Hand-written transform: `Shop.price()` returns twice as much.
+fn shop_transform(agent: &mut AgentBuilder) {
+    agent.transform("demo/Shop", |bytes, env| {
+        let mut e = ClassEditor::parse(bytes)?;
+        if !env.can_add_members {
+            e = e.retransform();
+        }
+        e.method("price()I")?.before(At::return_(), |c| {
+            c.iconst(2).imul();
+        })?;
+        Ok(e.finish(env.hierarchy)?)
+    });
 }
 
 patchit::agent!(setup = setup);
