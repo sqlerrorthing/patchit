@@ -132,13 +132,23 @@
 //! | `#[modify_constant(method, constant = int(20))]` | the constant, then the target's args | the new constant | `name(args)` when args are taken |
 //! | `#[overwrite]` / `#[overwrite(method)]` | the target's args (`this` required for instance methods) | the method's value | `name(args)ret`; name defaults to the handler's in lowerCamelCase |
 //! | `#[wrap_operation(method, at)]` | the operation's receiver and args (as for `#[redirect]`), then `Operation<R>` (or `&Operation<R>`) | `R`, what the operation returns | — |
+//! | `#[modify_expression_value(method, at)]` | the value (of a call, field read, constant, `new`, `instanceof`, ...), then the target's args | the new value | `name(args)` when args are taken |
+//! | `#[wrap_with_condition(method, at)]` | the operands of a `void` call or a field write (as for `#[redirect]`), then optionally the target's args | `bool`: run the operation? | — |
+//! | `#[modify_receiver(method, at)]` | the receiver and the other operands of an instance call or field access, then optionally the target's args | the receiver to use | — |
+//!
+//! The MixinExtras injectors (`wrap_operation`, `modify_expression_value`,
+//! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the
+//! same instruction all apply, in order.
 //!
 //! Common keys: `require`, `expect`, `allow`, `order`, `slice(from = .., to =
 //! ..)`, several `method = [..]`/`at = ..`. `at` values: `head`, `ctor_head`,
-//! `tail`, `return`, `invoke("Lowner;name(desc)")`, `field("Lowner;name:T",
-//! get)`, `new("owner")`, `constant(int = 1)`, `load(index = 3)`, `store(..)`,
-//! `jump(opcode = ifeq)`, `opcode(opcode = athrow)`, `point("mymod:X", ..)`;
-//! each takes `ordinal = N`, `shift = before | after | by(N)`.
+//! `tail`, `return`, `invoke("Lowner;name(desc)")`,
+//! `invoke_assign("Lowner;name(desc)")` (after the call and the store of
+//! its result), `field("Lowner;name:T", get)`, `new("owner")` or
+//! `new("Lowner;<init>(desc)")`, `constant(int = 1)`, `load(index = 3)`,
+//! `store(..)`, `jump(opcode = ifeq)`, `opcode(opcode = athrow)`,
+//! `point("mymod:X", ..)`; each takes `ordinal = N`, `shift = before |
+//! after | by(N)`.
 //!
 //! **Lifetimes.** Handlers share `'local` (the frame of the native call)
 //! with the mixin type: `&mut Env`, `CallbackInfo`, `Operation`, the `jni`

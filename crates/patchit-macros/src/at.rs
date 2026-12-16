@@ -3,8 +3,9 @@
 //! ```text
 //! head | ctor_head | tail | return
 //! invoke("Lcom/x/Hud;draw(I)V", ordinal = 1, shift = after)
+//! invoke_assign("Lcom/x/Hud;width()I")      // after the call and the store of its result
 //! field("Lcom/x/Player;speed:F", get)       // get | put | get_static | put_static
-//! new("com/x/Foo")
+//! new("com/x/Foo") | new("Lcom/x/Foo;<init>(I)V")
 //! constant(int = 20)                         // int | long | float | double | string | class, or `null`
 //! load(index = 3) | store(type = "I")
 //! jump(opcode = ifeq) | opcode(opcode = athrow)

@@ -8,7 +8,7 @@
 //! instruction at a point, calling a [`Handler`], and emitting extra
 //! classes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use patchit_classfile::descriptor::method_types;
@@ -59,6 +59,9 @@ impl InsnHandle {
 pub(crate) struct Anchors {
     pub labels: HashSet<Label>,
     pub replaced: HashSet<Label>,
+    /// Anchor -> the label right after its target instruction, before
+    /// which [`InjectContext::after`] inserts.
+    pub after: HashMap<Label, Label>,
 }
 
 impl Anchors {
@@ -192,7 +195,13 @@ impl<'c, 'a> InjectContext<'c, 'a> {
     /// at the start of the new body, so run overwrites first (lower
     /// [`order`](crate::Injection::order)).
     pub fn replace_body(&mut self, body: impl FnOnce(&mut CodeBuilder<'_, 'a>)) {
-        let anchors: Vec<Label> = self.anchors.labels.iter().copied().collect();
+        let anchors: Vec<Label> = self
+            .anchors
+            .labels
+            .iter()
+            .chain(self.anchors.after.values())
+            .copied()
+            .collect();
         let code = self.code_mut();
         code.insns
             .retain(|i| matches!(i, Insn::Label(l) if anchors.contains(l)));
@@ -229,10 +238,38 @@ impl<'c, 'a> InjectContext<'c, 'a> {
         self.code_mut().builder_at(at)
     }
 
-    /// A builder that inserts code right after the target of `h`.
+    /// A builder that inserts code right after the target of `h`, after
+    /// code that earlier injections inserted there (so values flow through
+    /// them in order), and before any label that follows the target.
     pub fn after(&mut self, h: InsnHandle) -> CodeBuilder<'_, 'a> {
-        let at = (self.index(h) + 1).min(self.code().insns.len());
+        let end = match self.anchors.after.get(&h.0) {
+            Some(&l) => l,
+            None => {
+                let at = (self.index(h) + 1).min(self.code().insns.len());
+                let code = self.code_mut();
+                let l = code.new_label();
+                code.insns.insert(at, Insn::Label(l));
+                self.anchors.after.insert(h.0, l);
+                l
+            }
+        };
+        let at = self
+            .code()
+            .label_position(end)
+            .expect("injection anchor was removed from the code");
         self.code_mut().builder_at(at)
+    }
+
+    /// A handle for the element at `index` of [`Code::insns`], e.g. an
+    /// instruction an injector found by looking around its target. Reuses
+    /// the anchor already there, if any.
+    pub fn handle_at(&mut self, index: usize) -> InsnHandle {
+        let m = self.method;
+        let code = self.class.methods[m]
+            .code
+            .as_mut()
+            .expect("target method has code");
+        self.anchors.anchor(code, index)
     }
 
     /// Removes the target instruction of `h` and returns a builder in its

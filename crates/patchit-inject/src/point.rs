@@ -6,7 +6,7 @@
 //! implementations only have to answer "which instructions match?".
 //!
 //! Built-in points live in this module ([`Head`], [`CtorHead`], [`Return`],
-//! [`Tail`], [`Invoke`], [`FieldAccess`], [`New`], [`ConstantPoint`],
+//! [`Tail`], [`Invoke`], [`InvokeAssign`], [`FieldAccess`], [`New`], [`ConstantPoint`],
 //! [`VarAccess`], [`OpcodePoint`]).
 //! Custom ones implement [`InjectionPoint`] (or wrap a closure with
 //! [`from_fn`]) and can be registered by name in a
@@ -170,6 +170,13 @@ impl At {
         Ok(At::new(Invoke::new(MemberRef::parse(target)?)))
     }
 
+    /// Right after calls of a method that returns a value, and after the
+    /// store of that value to a local variable if one follows (Mixin's
+    /// `INVOKE_ASSIGN`), e.g. `invoke_assign("Lcom/x/Hud;width()I")`.
+    pub fn invoke_assign(target: &str) -> Result<Self> {
+        Ok(At::new(InvokeAssign::new(MemberRef::parse(target)?)))
+    }
+
     /// Reads and writes of a field, e.g. `field("Lcom/x/P;speed:F")`.
     pub fn field(target: &str) -> Result<Self> {
         Ok(At::new(FieldAccess::new(MemberRef::parse(target)?)))
@@ -180,6 +187,16 @@ impl At {
     pub fn new_instance(class: &str) -> Self {
         At::new(New {
             class: Some(class.replace('.', "/")),
+            desc: None,
+        })
+    }
+
+    /// `new` of the given class whose constructor has the given descriptor,
+    /// e.g. `new_with("java/util/ArrayList", "(I)V")`.
+    pub fn new_with(class: &str, ctor_desc: &str) -> Self {
+        At::new(New {
+            class: Some(class.replace('.', "/")),
+            desc: Some(ctor_desc.to_owned()),
         })
     }
 
@@ -409,6 +426,50 @@ impl InjectionPoint for Invoke {
     }
 }
 
+/// The instruction right after a call of a method that returns a value; if
+/// the call is followed by a store to a local variable, the instruction
+/// after that store (Mixin's `INVOKE_ASSIGN`). Calls of `void` methods are
+/// skipped.
+///
+/// Use it to act on the result once it is assigned, e.g. an
+/// [`Inject`](crate::injectors::Inject) that reads the new local.
+#[derive(Debug, Clone)]
+pub struct InvokeAssign(pub Invoke);
+
+impl InvokeAssign {
+    pub fn new(target: MemberRef) -> Self {
+        InvokeAssign(Invoke::new(target))
+    }
+}
+
+impl InjectionPoint for InvokeAssign {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        let mut calls = Vec::new();
+        self.0.find(cx, &mut calls)?;
+        let insns = &cx.code.insns;
+        for i in calls {
+            let Some(Insn::Method { desc, .. }) = insns.get(i) else {
+                continue;
+            };
+            if desc.as_bytes().ends_with(b")V") {
+                continue;
+            }
+            let next_real = (i + 1..insns.len()).find(|&j| !insns[j].is_pseudo());
+            let stored = next_real.filter(|&j| {
+                matches!(&insns[j], Insn::Var(op, _) if var_family(*op).is_some_and(|(st, _)| st))
+            });
+            let at = match stored {
+                Some(j) => j + 1,
+                None => i + 1,
+            };
+            if at < insns.len() {
+                out.push(at);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Field accesses whose owner/name/type match (Mixin's `FIELD`).
 #[derive(Debug, Clone)]
 pub struct FieldAccess {
@@ -451,19 +512,35 @@ impl InjectionPoint for FieldAccess {
 }
 
 /// Object creation: the `new` instruction of the given class, or of any
-/// class (Mixin's `NEW`).
+/// class (Mixin's `NEW`). With `desc`, only objects created with that
+/// constructor (`(I)V`; `(I)` matches too).
 #[derive(Debug, Clone, Default)]
 pub struct New {
     pub class: Option<String>,
+    pub desc: Option<String>,
 }
 
 impl InjectionPoint for New {
     fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
         for (n, insn) in cx.code.real_insns() {
             if let Insn::Type(Opcode::New, t) = insn {
-                if self.class.as_deref().is_none_or(|c| *t == *c) {
-                    out.push(n);
+                if !self.class.as_deref().is_none_or(|c| *t == *c) {
+                    continue;
                 }
+                if let Some(want) = &self.desc {
+                    let init = crate::injectors::constructor_call(cx.code, n);
+                    let ok = init.is_some_and(|k| match &cx.code.insns[k] {
+                        Insn::Method { desc, .. } => {
+                            let d = desc.to_string();
+                            d == *want || want.ends_with(')') && d.starts_with(want.as_str())
+                        }
+                        _ => false,
+                    });
+                    if !ok {
+                        continue;
+                    }
+                }
+                out.push(n);
             }
         }
         Ok(())

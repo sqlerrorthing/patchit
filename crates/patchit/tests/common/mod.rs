@@ -30,6 +30,10 @@ patchit::java_class! {
     },
 }
 
+patchit::java_class! {
+    pub JStringBuilder => java.lang.StringBuilder,
+}
+
 #[mixin(target = Game)]
 struct GameMixin;
 
@@ -115,6 +119,53 @@ impl GameMixin {
         if recv.hp(env)? <= 100 {
             original.call(env, (recv, n * 2))?;
         }
+        Ok(())
+    }
+
+    /// `helper(2)` inside `bonus` gets +7; the new `StringBuilder` gets
+    /// another char.
+    #[modify_expression_value(method = "bonus", at = invoke("Le2e/Game;helper(I)I"))]
+    fn bonus_helper(original: i32) -> i32 {
+        original + 7
+    }
+
+    #[modify_expression_value(
+        method = "bonus",
+        at = new("Ljava/lang/StringBuilder;<init>(Ljava/lang/String;)V")
+    )]
+    fn bonus_builder(env: &mut Env, sb: JStringBuilder<'_>) -> Result<JStringBuilder<'_>> {
+        let c = jni::objects::JValue::Char('c' as u16);
+        env.call_method(
+            &sb,
+            jni_str!("append"),
+            jni_sig!("(C)Ljava/lang/StringBuilder;"),
+            &[c],
+        )?;
+        Ok(sb)
+    }
+
+    /// `addHp(-n)` inside `spend(n)` runs only for `n <= 10`; the handler
+    /// sees the call's operands and then `spend`'s parameter.
+    #[wrap_with_condition(method = "spend", at = invoke("addHp"))]
+    fn allow_spend(&self, env: &mut Env, recv: Game, delta: i32, n: i32) -> Result<bool> {
+        assert!(env.is_same_object(self, &recv)?);
+        assert_eq!(delta, -n);
+        Ok(n <= 10)
+    }
+
+    /// `other.helper(1)` inside `otherHelper` is called on `this` instead.
+    #[modify_receiver(method = "otherHelper", at = invoke("helper"))]
+    fn helper_receiver(this: Game<'_>, recv: Game<'_>, x: i32) -> Game<'_> {
+        assert_eq!(x, 1);
+        let _ = recv;
+        this
+    }
+
+    /// Runs after `int v = helper(4)` is stored.
+    #[inject(method = "stored", at = invoke_assign("Le2e/Game;helper(I)I"))]
+    fn after_store(&self, env: &mut Env) -> Result<()> {
+        let t = self.ticks(env)?;
+        self.set_ticks(env, t + 100)?;
         Ok(())
     }
 
@@ -237,6 +288,39 @@ pub fn exercise(env: &mut Env, class: &jni::objects::JClass) -> Result<()> {
     env.call_method(&game, jni_str!("heal"), jni_sig!("()V"), &[])?;
     assert_eq!(game.hp(env)?, 101, "skipped");
 
+    // modify_expression_value: (20 + 7) + "abc".length()
+    assert_eq!(call_int(env, &game, "bonus", "()I", &[]), 30);
+    // wrap_with_condition
+    game.set_hp(env, 50)?;
+    env.call_method(
+        &game,
+        jni_str!("spend"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(5)],
+    )?;
+    assert_eq!(game.hp(env)?, 45);
+    env.call_method(
+        &game,
+        jni_str!("spend"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(20)],
+    )?;
+    assert_eq!(game.hp(env)?, 45, "skipped");
+    // modify_receiver: helper on `game` (10), hp of `other` (20)
+    let other = env.new_object(class, jni_sig!("()V"), &[])?;
+    let r = env
+        .call_method(
+            &game,
+            jni_str!("otherHelper"),
+            jni_sig!("(Le2e/Game;)I"),
+            &[JValue::Object(&other)],
+        )?
+        .i()?;
+    assert_eq!(r, 10 + 20);
+    // invoke_assign
+    let ticks = game.ticks(env)?;
+    assert_eq!(call_int(env, &game, "stored", "()I", &[]), 40 + ticks + 100);
+
     // The mixin struct is a jni reference type: cast, global refs, deref
     // to the target binding.
     let local = env.new_local_ref(&game)?;
@@ -287,7 +371,7 @@ pub fn run(placement: NativePlacement) {
         .unwrap()
         .expect("Game is a target");
     mixins.check(&out.natives).unwrap();
-    assert_eq!(out.natives.len(), 10, "{:#?}", out.natives);
+    assert_eq!(out.natives.len(), 15, "{:#?}", out.natives);
     match placement {
         NativePlacement::Bridge => {
             assert_eq!(out.extra_classes[0].name, "e2e/Game$patchit$Bridge")
