@@ -9,9 +9,12 @@ import java.io.InputStreamReader;
  * <p>{@code Main} prints one report and exits. {@code Main wait} prints a
  * report without touching {@code Late}, then "READY", then a full report
  * for every "report" line read from stdin, until "quit".
+ * {@code Main host <library>} prints a report, loads the library and
+ * starts it through {@link Host#init}, then prints another report.
  */
 public class Main {
-    static void report(String tag, boolean late) {
+    /** One report line; also called through JNI by native hosts. */
+    public static String describe(String tag, boolean late) {
         Game g = new Game();
         g.damage(5);
         g.damage(100);
@@ -24,13 +27,24 @@ public class Main {
         if (late) {
             sb.append(" late=").append(new Late().value());
         }
-        System.out.println(sb);
+        return sb.toString();
+    }
+
+    static void report(String tag, boolean late) {
+        System.out.println(describe(tag, late));
         System.out.flush();
     }
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
             report("run", true);
+            return;
+        }
+        if (args[0].equals("host")) {
+            report("before", false);
+            System.load(args[1]);
+            Host.init("verbose", new Host.Config(false));
+            report("after", true);
             return;
         }
         report("before", false);

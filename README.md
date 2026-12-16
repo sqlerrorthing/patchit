@@ -14,7 +14,7 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | [`patchit-mappings`](crates/patchit-mappings) | Obfuscation mappings: Tiny v1/v2, ProGuard, SRG, TSRG v1/v2; merging, remapping names, descriptors and signatures |
 | [`patchit-bindgen`](crates/patchit-bindgen) | `build.rs` generator of bindings from jars, with mappings applied |
 | [`patchit-mapped-example`](crates/patchit-mapped-example) | Example: mixins in named identifiers against obfuscated classes, mappings picked by Cargo features |
-| [`patchit-agent-example`](crates/patchit-agent-example) | Example: mixins built into a JVMTI agent, loaded with `-agentpath` or attached to a running JVM |
+| [`patchit-agent-example`](crates/patchit-agent-example) | Example: mixins built into a JVMTI agent, loaded with `-agentpath`, attached to a running JVM, or started by a host (library mode) |
 
 ## `patchit-classfile`
 
@@ -386,6 +386,61 @@ attach) is transformed as on load, so its natives stay bound.
 `crates/patchit-agent-example/tests/agent.rs` runs both ways in a real JVM
 (`-Xverify:all -Xcheck:jni`), attaching twice with `jcmd`.
 
+### Library mode: a mod that gets the JVM
+
+A mod can own its initialization: its modules register their mixins
+when the library loads (no JVM needed), and once the mod has the JVM it
+passes it to patchit, which installs them:
+
+```rust
+use patchit::agent::AgentBuilder;
+
+// When the library loads (a constructor, DllMain, the mod's own init):
+let mut patches = AgentBuilder::new();
+combat::register(&mut patches)?;   // patches.add::<DamageMixin>()?; patches.transform(..);
+hud::register(&mut patches)?;
+
+// Later, with the JVM:
+patches.install(&jvm)?;            // jni::JavaVM; or install_raw(JavaVM*), install_env(&mut Env)
+```
+
+`install` attaches the calling thread if needed, retransforms the loaded
+targets and patches the rest as they load. One install per process (a
+second one is an error). Install once the JVM runs, from a thread that may
+call Java (on Windows not inside `DllMain`: start a thread there). In a
+load-time constructor add mixins by type: `add_all()` reads a registry
+filled by constructors too, in no set order. See
+`crates/patchit-agent-example/src/modded.rs` (modules registered in a
+`#[ctor]`, `mod_start(JavaVM*)` export) and `tests/mod_host.rs`.
+
+### Library mode: ready-made exports
+
+The agent can also be started by host code that loads the `cdylib` itself
+(a launcher, an injector, a Java class after `System.load`) and hands it
+the JVM, instead of the JVM loading it as an agent. `patchit::library!`
+(same forms as `agent!`, both can be in one library) exports:
+
+```c
+jint patchit_init(JavaVM *vm, const char *options, void *context);      // attaches the thread if needed
+jint patchit_init_env(JNIEnv *env, const char *options, void *context); // the calling thread's env
+```
+
+`0` means success. `context` is any instance of the host's, given to the
+setup as `AgentBuilder::context()`; `load_mode()` says how the agent was
+started (`Startup`, `Attach`, `Library`). For other signatures, e.g. a
+Java `native` method that passes objects, write the export by hand and
+call `patchit::agent::init(env, options, |agent| { .. })`: the closure
+can use whatever the host passed. The setup runs once per process; later
+calls (or an `-agentpath`/attach agent already running) only retransform
+the targets again. Call it once the JVM runs, on a JVM thread (on Windows
+never from `DllMain`). No `-XX:+EnableDynamicAgentLoading` is needed.
+
+`crates/patchit-agent-example` has both: `tests/library.rs` (Java host:
+`System.load` + `Host.init("verbose", new Config(false))`) and
+`tests/native_host.rs` (a JVM created through the invocation API, the
+library opened with `libloading`, `patchit_init(vm, "verbose",
+&HostConfig { .. })`).
+
 ## Examples
 
 * `cargo run -p patchit-inject --example patcher`: the patcher alone, with
@@ -397,7 +452,7 @@ attach) is transformed as on load, so its natives stay bound.
 * `cargo test -p patchit-mapped-example [--no-default-features --features
   mojmap]`: named mixins against obfuscated classes, run in a JVM.
 * `cargo test -p patchit-agent-example`: the agent loaded with
-  `-agentpath` and attached with `jcmd` (see the crate docs to run it by
-  hand).
+  `-agentpath`, attached with `jcmd`, and started by a Java and a native
+  host in the library mode (see the crate docs to run it by hand).
 * `cargo run -p patchit-classfile --example dump -- Foo.class`: print a
   class as a tree.
