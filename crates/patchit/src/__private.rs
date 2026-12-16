@@ -137,3 +137,101 @@ impl<T> SameType<T> for T {}
 
 #[inline(always)]
 pub fn same_type<A: SameType<B>, B>() {}
+
+// ---- #[unique] fields ----
+
+pub use crate::unique::UniqueSpec;
+pub use patchit_classfile::{AccessFlags, Constant};
+pub use patchit_inject::{FieldInit, UniqueField};
+
+/// The bytecode initializer for an integer literal default of a field of
+/// type `desc`. Zero is the JVM's default: no code.
+pub fn unique_int(desc: &str, v: i64) -> FieldInit {
+    match desc {
+        _ if v == 0 => FieldInit::JvmDefault,
+        "J" => FieldInit::Constant(Constant::Long(v)),
+        "F" => FieldInit::Constant(Constant::Float(v as f32)),
+        "D" => FieldInit::Constant(Constant::Double(v as f64)),
+        _ => FieldInit::Constant(Constant::Int(v as i32)),
+    }
+}
+
+/// The bytecode initializer for a float literal default.
+pub fn unique_float(desc: &str, v: f64) -> FieldInit {
+    match desc {
+        _ if v.to_bits() == 0 => FieldInit::JvmDefault,
+        "F" => FieldInit::Constant(Constant::Float(v as f32)),
+        _ => FieldInit::Constant(Constant::Double(v)),
+    }
+}
+
+/// Whether a field of type `desc` can hold a `String`.
+pub const fn holds_string(desc: &str) -> bool {
+    const_eq(desc, "Ljava/lang/String;")
+        || const_eq(desc, "Ljava/lang/Object;")
+        || const_eq(desc, "Ljava/lang/CharSequence;")
+}
+
+/// Whether `desc` is a reference type.
+pub const fn is_reference(desc: &str) -> bool {
+    let b = desc.as_bytes();
+    !b.is_empty() && (b[0] == b'L' || b[0] == b'[')
+}
+
+const fn const_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A string literal default as a value of the field's type (checked by
+/// [`holds_string`] at compile time).
+pub fn unique_string<'local, T: FromJni<'local>>(
+    env: &mut jni::Env<'local>,
+    s: &str,
+) -> crate::Result<T> {
+    let js = env.new_string(s)?;
+    let raw = crate::RawRef::new(js.into_raw());
+    // Safety: `T` holds a String (or a super type), so it is a reference.
+    Ok(unsafe { T::from_abi(env, cast(raw)) })
+}
+
+/// `null` as a value of a reference field type (checked by
+/// [`is_reference`] at compile time).
+pub fn unique_null<'local, T: FromJni<'local>>(env: &mut jni::Env<'local>) -> crate::Result<T> {
+    // Safety: `T` is a reference type.
+    Ok(unsafe { T::from_abi(env, cast(crate::RawRef::null())) })
+}
+
+/// Calls a `|env| ..` default (the bound gives the closure its types).
+#[inline]
+pub fn unique_default1<'local, T, E, F>(f: F, env: &mut jni::Env<'local>) -> crate::Result<T>
+where
+    F: FnOnce(&mut jni::Env<'local>) -> Result<T, E>,
+    E: Into<crate::Error>,
+{
+    f(env).map_err(Into::into)
+}
+
+/// Calls a `|env, this| ..` default.
+#[inline]
+pub fn unique_default2<'local, S, T, E, F>(
+    f: F,
+    env: &mut jni::Env<'local>,
+    this: &S,
+) -> crate::Result<T>
+where
+    F: FnOnce(&mut jni::Env<'local>, &S) -> Result<T, E>,
+    E: Into<crate::Error>,
+{
+    f(env, this).map_err(Into::into)
+}

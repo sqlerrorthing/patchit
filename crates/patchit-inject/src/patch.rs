@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::injector::Injector;
 use crate::member::MemberRef;
 use crate::point::At;
+use crate::unique::UniqueField;
 
 /// Default priority of a patch, as in Mixin.
 pub const DEFAULT_PRIORITY: i32 = 1000;
@@ -29,6 +30,9 @@ pub struct Patch {
     pub targets: Vec<String>,
     pub priority: i32,
     pub injections: Vec<Injection>,
+    /// Fields added to the targets (Mixin's `@Unique` fields), see
+    /// [`crate::unique`].
+    pub fields: Vec<UniqueField>,
 }
 
 impl Patch {
@@ -38,6 +42,7 @@ impl Patch {
             targets: Vec::new(),
             priority: DEFAULT_PRIORITY,
             injections: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -54,6 +59,12 @@ impl Patch {
 
     pub fn inject(mut self, injection: Injection) -> Self {
         self.injections.push(injection);
+        self
+    }
+
+    /// Adds a field to the targets, see [`crate::unique`].
+    pub fn unique(mut self, field: UniqueField) -> Self {
+        self.fields.push(field);
         self
     }
 }

@@ -343,7 +343,7 @@ struct JniParam {
 }
 
 /// `snake_case` -> `lowerCamelCase`, for `#[overwrite]` without `method`.
-fn lower_camel(s: &str) -> String {
+pub fn lower_camel(s: &str) -> String {
     let mut out = String::new();
     let mut up = false;
     for (i, c) in s.trim_start_matches('_').chars().enumerate() {

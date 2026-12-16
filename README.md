@@ -271,6 +271,58 @@ undefined behavior. `tests/e2e_*.rs` run every injector in a real JVM
 (`-Xverify:all -Xcheck:jni`), with natives in the target and in a bridge
 class.
 
+### Unique fields: `#[unique]`
+
+A mixin can add fields to its target (Mixin's `@Unique` fields). Each one
+needs a default value:
+
+```rust
+#[mixin(target = Game)]
+struct GameMixin {
+    #[unique(default = 0)]
+    hits: i32,
+    #[unique(default = "none")]                // String constant
+    last: JString,
+    #[unique(default = |env| env.new_string("x"))] // computed in Rust
+    tag: JString,
+    #[unique(default = null, name = "owner", public)]
+    owner: JObject,
+}
+
+#[mixin_impl]
+impl GameMixin {
+    #[inject(method = "damage", at = head)]
+    fn on_damage(&self, env: &mut Env) -> patchit::Result<()> {
+        let n = self.hits(env)?;
+        self.set_hits(env, n + 1)
+    }
+}
+```
+
+Defaults: numbers, `true`/`false`, string literals, `null`, a closure
+`|env| ..` or `|env, this| ..` returning a `Result`, or any expression. The
+Java name is the field's name in lowerCamelCase (`name = ".."` to choose
+it); fields are `private` unless marked `public`. Each field gets an
+accessor and a setter on the mixin type.
+
+Where the value lives depends on how the class was patched:
+
+* **Patched while loading** (`ClassFileLoadHook`, a jar): a real field.
+  It is initialized in every constructor that calls `super(...)`, right
+  after that call (before code injected at `CTOR_HEAD`). Constants are
+  written as bytecode constants (zero/`null`: nothing to do), closures and
+  expressions through a native call.
+* **Already loaded** (attach, library mode): JVMTI forbids adding fields on
+  retransformation, so the value goes to a side table in Rust, keyed by the
+  instance (identity hash + weak reference) and created from the default on
+  first access. The accessors find out which case applies per class (once,
+  via `GetFieldID`), so mixin code is the same either way.
+
+Trade-off of the side table: slower access (a lock and
+`System.identityHashCode`), values of collected instances are dropped
+lazily, and a reference value that points back to its own instance keeps
+it alive (a global reference).
+
 ## Mappings at compile time
 
 Code is written against *named* identifiers (Yarn, Mojang's names, ...);

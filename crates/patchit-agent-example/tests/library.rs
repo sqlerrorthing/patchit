@@ -35,8 +35,8 @@ fn java_host() {
         "[patchit] agent initialized by the host: 2 patch(es) for 2 class(es)",
         "[patchit] patched demo/Game (retransformed, 4 injection point(s), 4 native(s), defined demo/Game$patchit$Bridge)",
         "[patchit] retransformed 1 loaded class(es)",
-        "[patchit] patched demo/Late (on load, 1 injection point(s), 1 native(s))",
-        "[patchit] bound 1 native(s) of demo/Late",
+        "[patchit] patched demo/Late (on load, 1 injection point(s), 2 native(s))",
+        "[patchit] bound 2 native(s) of demo/Late",
     ] {
         assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
     }

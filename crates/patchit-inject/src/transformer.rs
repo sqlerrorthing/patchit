@@ -118,6 +118,12 @@ pub struct TransformOutput {
     /// [`runtime::class`](crate::runtime::class)).
     pub runtime_classes: Vec<String>,
     pub applied: Vec<Applied>,
+    /// Unique fields added to the class (`name:desc`).
+    pub added_fields: Vec<String>,
+    /// Unique fields that could not be added because the class is
+    /// retransformed (`name:desc`); keep their values elsewhere, see
+    /// [`crate::unique`].
+    pub skipped_fields: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -341,6 +347,22 @@ pub fn apply(
         ..Default::default()
     };
 
+    // Unique fields, initialized right after `super(...)`: before the code
+    // injected at CTOR_HEAD, which may read them.
+    let fields: Vec<&crate::unique::UniqueField> =
+        patches.iter().flat_map(|p| p.fields.iter()).collect();
+    let mut added_fields = Vec::new();
+    let mut skipped_fields = Vec::new();
+    if env.can_add_members {
+        let changed = crate::unique::add_fields(class, &fields, &mut shared.sink)
+            .map_err(|e| e.fill(&loc))?;
+        touched.extend(changed);
+        added_fields = fields.iter().map(|f| f.key()).collect();
+    } else {
+        crate::unique::check_fields(class, &fields).map_err(|e| e.fill(&loc))?;
+        skipped_fields = fields.iter().map(|f| f.key()).collect();
+    }
+
     if !env.can_add_members {
         let after = members(class);
         if let Some((_, name, desc, _)) = after.symmetric_difference(&before).next() {
@@ -400,6 +422,8 @@ pub fn apply(
         natives,
         runtime_classes: shared.runtime.into_iter().collect(),
         applied,
+        added_fields,
+        skipped_fields,
         warnings: shared.warnings,
     })
 }
