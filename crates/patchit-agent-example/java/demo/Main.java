@@ -20,6 +20,7 @@ public class Main {
         g.damage(100);
         StringBuilder sb = new StringBuilder(tag)
             .append(" hp=").append(g.hp)
+            .append(" armor=").append(g.armor)
             .append(" alive=").append(g.isAlive())
             .append(" title=").append(g.title())
             .append(" max=").append(g.maxHp())

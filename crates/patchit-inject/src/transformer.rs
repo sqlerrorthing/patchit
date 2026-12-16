@@ -124,6 +124,9 @@ pub struct TransformOutput {
     /// retransformed (`name:desc`); keep their values elsewhere, see
     /// [`crate::unique`].
     pub skipped_fields: Vec<String>,
+    /// Fields named by [`Patch::mutable`] that stay `final` because the
+    /// class is retransformed (`name:desc`).
+    pub still_final: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -363,6 +366,28 @@ pub fn apply(
         skipped_fields = fields.iter().map(|f| f.key()).collect();
     }
 
+    // `final` dropped from fields (Mixin's @Mutable).
+    let mut still_final = Vec::new();
+    for name in patches.iter().flat_map(|p| p.mutable.iter()) {
+        let Some(f) = class.fields.iter_mut().find(|f| f.name == name.as_str()) else {
+            shared
+                .warnings
+                .push(format!("{loc}: no field {name} to make mutable"));
+            continue;
+        };
+        if !f.access.contains(patchit_classfile::AccessFlags::FINAL) {
+            continue;
+        }
+        if env.can_add_members {
+            f.access.remove(patchit_classfile::AccessFlags::FINAL);
+        } else {
+            let key = format!("{}:{}", f.name, f.desc);
+            if !still_final.contains(&key) {
+                still_final.push(key);
+            }
+        }
+    }
+
     if !env.can_add_members {
         let after = members(class);
         if let Some((_, name, desc, _)) = after.symmetric_difference(&before).next() {
@@ -424,6 +449,7 @@ pub fn apply(
         applied,
         added_fields,
         skipped_fields,
+        still_final,
         warnings: shared.warnings,
     })
 }

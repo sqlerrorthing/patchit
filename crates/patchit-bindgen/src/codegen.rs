@@ -308,16 +308,26 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
         };
         let ty = sig_type(&f.desc, from, ctx, &mut type_map);
         let is_static = f.access.contains(A::STATIC);
-        let setter = if f.access.contains(A::FINAL) {
-            String::new()
-        } else {
+        // Final fields get a setter too: JNI writes them (see
+        // `#[mixin(mutable = ..)]` for making that safe).
+        let setter = {
             let s = unique(format!("set_{}", getter), &mut used);
             format!(", set = {s}")
+        };
+        let final_note = if f.access.contains(A::FINAL) {
+            if is_static {
+                " (static final: compiled code may keep the old value; \
+                 compile-time constants are inlined by javac)"
+            } else {
+                " (final)"
+            }
+        } else {
+            ""
         };
         let named_desc = ctx.to_named.desc(&f.desc);
         let _ = writeln!(
             fields,
-            "            /// `{named}:{named_desc}` (runtime `{}:{}`)",
+            "            /// `{named}:{named_desc}` (runtime `{}:{}`){final_note}",
             f.name, f.desc
         );
         let _ = writeln!(

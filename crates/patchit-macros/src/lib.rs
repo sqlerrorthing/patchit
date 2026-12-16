@@ -68,6 +68,8 @@ struct MixinArgs {
     priority: Option<LitInt>,
     /// The type the mixin wraps, when it is not the single typed target.
     view: Option<Type>,
+    /// Fields of the targets whose `final` is dropped.
+    mutable: Vec<LitStr>,
 }
 
 impl Parse for MixinArgs {
@@ -75,6 +77,7 @@ impl Parse for MixinArgs {
         let mut targets = Vec::new();
         let mut priority = None;
         let mut view = None;
+        let mut mutable = Vec::new();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
@@ -87,11 +90,22 @@ impl Parse for MixinArgs {
                 }
                 "priority" => priority = Some(input.parse()?),
                 "view" => view = Some(input.parse()?),
+                "mutable" => {
+                    if input.peek(syn::token::Bracket) {
+                        let content;
+                        syn::bracketed!(content in input);
+                        mutable
+                            .extend(Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?);
+                    } else {
+                        mutable.push(input.parse()?);
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "unknown key `{other}`; expected target, targets, priority or view"
+                            "unknown key `{other}`; expected target, targets, priority, view \
+                             or mutable"
                         ),
                     ));
                 }
@@ -107,6 +121,7 @@ impl Parse for MixinArgs {
             targets,
             priority,
             view,
+            mutable,
         })
     }
 }
@@ -154,6 +169,10 @@ fn with_lifetime(ty: &Type, lifetime: &str) -> Type {
 /// take it as `&self`. The wrapped type is the target binding for a single
 /// typed target, `view = Type` if given (e.g. a common super class of
 /// several targets), and `JObject` otherwise.
+///
+/// `mutable = ["hp", ..]` drops `final` from those fields of the targets
+/// (Mixin's `@Mutable`) when the class is patched as it loads; names are
+/// looked up in the targets' mappings.
 ///
 /// Named fields marked `#[unique(default = .., name = "..", public)]` are
 /// added to the target class, with an accessor (`self.hits(env)`) and a
@@ -242,12 +261,21 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
     let jobject = quote!(::patchit::jni::objects::JObject);
     let jni = quote!(::patchit::jni);
     let (unique_items, unique_builds) = unique::expand(name, &unique_fields);
-    let unique_fn = if unique_fields.is_empty() {
+    let mutable = &args.mutable;
+    let unique_fn = if unique_fields.is_empty() && mutable.is_empty() {
         quote!()
     } else {
         quote! {
             fn unique_fields(__b: &mut ::patchit::MixinBuilder<'_>) -> ::patchit::Result<()> {
                 #unique_builds
+                #(
+                    for __n in ::patchit::__private::field_runtime_names(
+                        <Self>::__PATCHIT_TARGETS,
+                        #mutable,
+                    ) {
+                        __b.mutable(__n);
+                    }
+                )*
                 ::core::result::Result::Ok(())
             }
         }

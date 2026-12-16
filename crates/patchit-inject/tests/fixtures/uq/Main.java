@@ -19,5 +19,17 @@ public class Main {
     public static void main(String[] args) throws Exception {
         System.out.println(fields(new Counter()));
         System.out.println(fields(new Counter(3)));
+        if (args.length > 0) {
+            // Final fields made mutable: reflection may write even the static one.
+            Field limit = Counter.class.getDeclaredField("limit");
+            Field token = Counter.class.getDeclaredField("TOKEN");
+            limit.setAccessible(true);
+            token.setAccessible(true);
+            Counter c = new Counter(1);
+            limit.setInt(c, 99);
+            token.set(null, "tok");
+            System.out.println("final " + Modifier.isFinal(limit.getModifiers()) + " "
+                + Modifier.isFinal(token.getModifiers()) + " limit=" + c.limit + " token=" + Counter.TOKEN);
+        }
     }
 }

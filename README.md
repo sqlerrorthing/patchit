@@ -327,6 +327,31 @@ collected (`ObjectFree`). Where tagging is not available it falls back to
 value is held by a global reference, so a value that points back to its own
 instance keeps it alive.
 
+### No `@Shadow`; `mutable` instead of `@Mutable`
+
+Mixin needs `@Shadow` to reach the target's members from Java code. Here
+the mixin derefs to the target's binding, and JNI ignores access
+modifiers, so every field and method of the binding (private ones too,
+with `patchit-bindgen`'s private members on) is already there:
+`self.hp(env)`, `self.set_hp(env, 5)`.
+
+Bindings have setters for `final` fields as well. To make writing one well
+defined, name it in `mutable`: the transformer drops `final` when it
+patches the class as it loads.
+
+```rust
+#[mixin(target = Game, mutable = ["armor"])]
+struct GameMixin;
+// in a handler: self.set_armor(env, 10)?;
+```
+
+A class that is already loaded keeps the modifier (retransformation cannot
+change it; the agent logs it). JNI still writes an instance field then.
+For a `static final` field, compiled code may keep using the old value.
+Compile-time constants (`static final int X = 5`, also an instance
+`final` field with a constant initializer) are copied by `javac` into the
+code that reads them, so no patcher can change them.
+
 ## Mappings at compile time
 
 Code is written against *named* identifiers (Yarn, Mojang's names, ...);

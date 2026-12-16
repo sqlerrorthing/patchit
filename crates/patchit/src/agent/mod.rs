@@ -513,6 +513,14 @@ impl Agent {
                     out.skipped_fields.join(", ")
                 );
             }
+            if !out.still_final.is_empty() {
+                log!(
+                    self,
+                    Verbose,
+                    "{name}: field(s) {} stay final (the class was already loaded)",
+                    out.still_final.join(", ")
+                );
+            }
         } else {
             log!(self, Verbose, "patched {name} (hand-written transforms)");
         }

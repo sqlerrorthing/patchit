@@ -235,3 +235,26 @@ where
 {
     f(env, this).map_err(Into::into)
 }
+
+/// Runtime names of the field `named` in the mixin's targets (as written
+/// when a target has no member table).
+pub fn field_runtime_names(
+    targets: &[crate::TargetNames],
+    named: &'static str,
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for t in targets {
+        let n = t
+            .members
+            .iter()
+            .find(|m| m.named == named && !m.desc.starts_with('('))
+            .map_or(named, |m| m.runtime);
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    if out.is_empty() {
+        out.push(named);
+    }
+    out
+}

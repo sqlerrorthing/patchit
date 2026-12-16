@@ -43,6 +43,7 @@ fn agentpath() {
         assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
     }
     assert!(!stderr.contains("error"), "{stderr}");
+    assert!(!stderr.contains("stay final"), "{stderr}");
 }
 
 struct App {
@@ -130,6 +131,9 @@ fn attach_to_running_jvm() {
         "[patchit] demo/Game: unique field(s) hits:I, lastBlocked:Ljava/lang/String; kept in a side table",
         "[patchit] demo/Late: added unique field(s) bonus:I",
         "[patchit] retransformed 2 loaded class(es)",
+        // `final` cannot be dropped on retransformation; JNI still writes
+        // the instance field (armor=3 in the report).
+        "[patchit] demo/Game: field(s) armor:I stay final",
         "[patchit] patched demo/Late (retransformed as on load,",
         "defined demo/Game$patchit$Bridge2",
         "[patchit] retransformed 3 loaded class(es)",

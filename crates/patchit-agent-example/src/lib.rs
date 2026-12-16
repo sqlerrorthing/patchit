@@ -45,7 +45,7 @@ use patchit::prelude::*;
 
 patchit::java_class! {
     pub Game => demo.Game,
-    fields { hp: jint },
+    fields { hp: jint, armor: jint },
 }
 
 patchit::java_class! {
@@ -55,7 +55,10 @@ patchit::java_class! {
 /// Unique fields: added to `Game` when it is patched on load, kept in a
 /// side table when it was already loaded (attach). The accessors
 /// (`self.hits(env)`, `self.set_hits(env, ..)`) work the same either way.
-#[mixin(target = Game)]
+///
+/// `mutable` drops `final` from `Game.armor` when `Game` is patched on
+/// load (Mixin's `@Mutable`); the binding's setter writes it in both cases.
+#[mixin(target = Game, mutable = ["armor"])]
 struct GameMixin {
     /// Calls of `damage`, blocked or not.
     #[unique(default = 0)]
@@ -72,6 +75,9 @@ impl GameMixin {
     fn on_damage(&self, env: &mut Env, amount: i32, ci: &mut CallbackInfo) -> Result<()> {
         let hits = self.hits(env)?;
         self.set_hits(env, hits + 1)?;
+        // `armor` is final in Java.
+        let armor = self.armor(env)?;
+        self.set_armor(env, armor + 1)?;
         if amount > self.hp(env)? {
             let s = env.new_string(format!("{amount}"))?;
             self.set_last_blocked(env, s)?;

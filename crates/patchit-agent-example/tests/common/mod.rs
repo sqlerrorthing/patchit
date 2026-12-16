@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const UNPATCHED: &str = "hp=-85 alive=false title=<game> max=100 price=10";
-pub const PATCHED: &str = "hp=15 alive=true title=<GAME>#2/100 max=300 price=20 late=42";
+pub const UNPATCHED: &str = "hp=-85 armor=1 alive=false title=<game> max=100 price=10";
+pub const PATCHED: &str = "hp=15 armor=3 alive=true title=<GAME>#2/100 max=300 price=20 late=42";
 
 pub fn java_home() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("JAVA_HOME").map(PathBuf::from) {

@@ -121,6 +121,13 @@ impl MixinBuilder<'_> {
         self
     }
 
+    /// Drops `final` from a field of the targets (runtime name), see
+    /// [`Patch::mutable`].
+    pub fn mutable(&mut self, field: &str) -> &mut Self {
+        self.patch.mutable.push(field.to_owned());
+        self
+    }
+
     /// Adds a field to the targets (see [`patchit_inject::unique`]).
     pub fn unique(&mut self, field: UniqueField) -> &mut Self {
         self.patch.fields.push(field);

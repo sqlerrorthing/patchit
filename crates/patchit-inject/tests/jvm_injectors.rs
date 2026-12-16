@@ -253,7 +253,10 @@ fn unique_fields_are_added_and_initialized() {
                 "empty",
                 "Ljava/lang/Object;",
                 FieldInit::JvmDefault,
-            )),
+            ))
+            .mutable("limit")
+            .mutable("TOKEN")
+            .mutable("missing"),
     );
     let path = dir.join("uq/Counter.class");
     let bytes = std::fs::read(&path).unwrap();
@@ -263,13 +266,26 @@ fn unique_fields_are_added_and_initialized() {
         .unwrap();
     assert_eq!(out.added_fields.len(), 7);
     assert!(out.skipped_fields.is_empty());
+    assert!(out.still_final.is_empty());
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].contains("no field missing"));
     std::fs::write(&path, &out.class).unwrap();
 
     let mut c = tool(&home, "java");
-    c.arg("-Xverify:all").arg("-cp").arg(&dir).arg("uq.Main");
+    c.arg("-Xverify:all")
+        .arg("-cp")
+        .arg(&dir)
+        .arg("uq.Main")
+        .arg("final");
     let line = "kills=3(p) big=1099511627776(p) ratio=0.5(p) flag=true(p) label=hi \
                 name=named:t7(p) empty=null(p)";
-    assert_eq!(run(c), format!("{line}\n{}\n", line.replace("t7", "t3")));
+    assert_eq!(
+        run(c),
+        format!(
+            "{line}\n{}\nfinal false false limit=99 token=tok\n",
+            line.replace("t7", "t3")
+        )
+    );
 
     // Retransforming: nothing is added, the rest of the patch still applies.
     let out = t
@@ -279,6 +295,7 @@ fn unique_fields_are_added_and_initialized() {
     assert!(out.added_fields.is_empty());
     assert_eq!(out.skipped_fields.len(), 7);
     assert_eq!(out.skipped_fields[0], "kills:I");
+    assert_eq!(out.still_final, ["limit:I", "TOKEN:Ljava/lang/Object;"]);
 }
 
 #[test]
