@@ -60,6 +60,23 @@ public class Game {
         hp += n;
     }
 
+    public int bonus() {
+        return helper(2) + new StringBuilder("ab").length();
+    }
+
+    public void spend(int n) {
+        addHp(-n);
+    }
+
+    public int otherHelper(Game other) {
+        return other.helper(1) + other.hp;
+    }
+
+    public int stored() {
+        int v = helper(4);
+        return v + ticks;
+    }
+
     public int fail() {
         return 1;
     }

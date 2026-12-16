@@ -145,8 +145,10 @@ impl PointRegistry {
     }
 
     /// A registry with the built-in points: `HEAD`, `CTOR_HEAD`, `RETURN`,
-    /// `TAIL`, `INVOKE`, `FIELD`, `NEW`, `CONSTANT`, `LOAD`, `STORE` (args
-    /// `index`, `type`), `JUMP` and `OPCODE`.
+    /// `TAIL`, `INVOKE`, `INVOKE_ASSIGN`, `FIELD`, `NEW` (target: a class,
+    /// or a constructor `Lcom/x/Foo;<init>(I)V`; or arg `class`),
+    /// `CONSTANT`, `LOAD`, `STORE` (args `index`, `type`), `JUMP` and
+    /// `OPCODE`.
     pub fn with_builtins() -> Self {
         let mut r = Self::new();
         r.register("HEAD", |_| Ok(Arc::new(Head)));
@@ -159,6 +161,12 @@ impl PointRegistry {
                 opcode: s.opcode,
             }))
         });
+        r.register("INVOKE_ASSIGN", |s| {
+            Ok(Arc::new(InvokeAssign(Invoke {
+                target: s.member()?,
+                opcode: s.opcode,
+            })))
+        });
         r.register("FIELD", |s| {
             Ok(Arc::new(FieldAccess {
                 target: s.member()?,
@@ -166,15 +174,31 @@ impl PointRegistry {
             }))
         });
         r.register("NEW", |s| {
-            Ok(Arc::new(New {
-                class: s.target.as_ref().map(|t| {
-                    let t = t
-                        .strip_prefix('L')
-                        .and_then(|t| t.strip_suffix(';'))
-                        .unwrap_or(t);
-                    t.replace('.', "/")
-                }),
-            }))
+            let class_of = |t: &str| {
+                let t = t
+                    .strip_prefix('L')
+                    .and_then(|t| t.strip_suffix(';'))
+                    .unwrap_or(t);
+                t.replace('.', "/")
+            };
+            let (class, desc) = match s
+                .target
+                .as_deref()
+                .or(s.args.get("class").map(|c| c.as_str()))
+            {
+                // A constructor: `Lcom/x/Foo;<init>(I)V` or `Lcom/x/Foo;(I)V`.
+                Some(t) if t.contains('(') => {
+                    let open = t.find('(').unwrap();
+                    let head = t[..open]
+                        .trim_end_matches("<init>")
+                        .trim_end_matches(['.', '/']);
+                    let class = (!head.is_empty()).then(|| class_of(head));
+                    (class, Some(t[open..].to_owned()))
+                }
+                Some(t) => (Some(class_of(t)), None),
+                None => (None, None),
+            };
+            Ok(Arc::new(New { class, desc }))
         });
         r.register("CONSTANT", |s| {
             let v = if let Some(v) = s.parsed_arg::<i32>("intValue")? {

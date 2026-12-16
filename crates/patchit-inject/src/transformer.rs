@@ -398,7 +398,9 @@ pub fn apply(
     // Drop anchors nobody jumps to, so the output carries no extra labels.
     for (&mi, a) in &anchors {
         if let Some(code) = class.methods[mi].code.as_mut() {
-            strip_unused_anchors(code, &a.labels);
+            let mut labels = a.labels.clone();
+            labels.extend(a.after.values().copied());
+            strip_unused_anchors(code, &labels);
         }
     }
 

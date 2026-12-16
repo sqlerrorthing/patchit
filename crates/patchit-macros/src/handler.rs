@@ -21,6 +21,9 @@ enum Kind {
     ModifyConstant,
     Overwrite,
     WrapOperation,
+    ModifyExpressionValue,
+    WrapWithCondition,
+    ModifyReceiver,
 }
 
 impl Kind {
@@ -34,6 +37,9 @@ impl Kind {
             "modify_constant" => Kind::ModifyConstant,
             "overwrite" => Kind::Overwrite,
             "wrap_operation" => Kind::WrapOperation,
+            "modify_expression_value" => Kind::ModifyExpressionValue,
+            "wrap_with_condition" => Kind::WrapWithCondition,
+            "modify_receiver" => Kind::ModifyReceiver,
             _ => return None,
         })
     }
@@ -47,6 +53,9 @@ impl Kind {
             Kind::ModifyConstant => "modify_constant",
             Kind::Overwrite => "overwrite",
             Kind::WrapOperation => "wrap_operation",
+            Kind::ModifyExpressionValue => "modify_expression_value",
+            Kind::WrapWithCondition => "wrap_with_condition",
+            Kind::ModifyReceiver => "modify_receiver",
         }
     }
 }
@@ -473,7 +482,7 @@ fn expand_handler(
             jni.extend(ci.map(param));
         }
         // (original [this] [args..])
-        Kind::ModifyReturnValue | Kind::ModifyConstant => {
+        Kind::ModifyReturnValue | Kind::ModifyConstant | Kind::ModifyExpressionValue => {
             let Some((&first, rest)) = values.split_first() else {
                 return Err(syn::Error::new_spanned(
                     &f.sig,
@@ -488,6 +497,18 @@ fn expand_handler(
         Kind::WrapOperation => {
             jni.extend(values.iter().copied().map(param));
             jni.extend(op.map(param));
+            jni.extend(this.map(param));
+        }
+        // (operands.. [target args..] [this]): which values are target
+        // args is decided per point by the injector (`values(n)`).
+        Kind::WrapWithCondition | Kind::ModifyReceiver => {
+            if values.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &f.sig,
+                    "the handler takes the operation's operands",
+                ));
+            }
+            jni.extend(values.iter().copied().map(param));
             jni.extend(this.map(param));
         }
         // (receiver? args.. [this])
@@ -716,6 +737,18 @@ fn expand_handler(
             quote!(#p::injectors::ModifyConstant::new(__h).with_this(#has_this).with_args(#args))
         }
         Kind::Redirect => quote!(#p::injectors::Redirect::new(__h).with_this(#has_this)),
+        Kind::ModifyExpressionValue => {
+            let args = has_args(1);
+            quote!(#p::injectors::ModifyExpressionValue::new(__h).with_this(#has_this).with_args(#args))
+        }
+        Kind::WrapWithCondition => {
+            let n = values.len();
+            quote!(#p::injectors::WrapWithCondition::new(__h).with_this(#has_this).values(#n))
+        }
+        Kind::ModifyReceiver => {
+            let n = values.len();
+            quote!(#p::injectors::ModifyReceiver::new(__h).with_this(#has_this).values(#n))
+        }
         Kind::WrapOperation => {
             quote!(#p::injectors::WrapOperation::new(__h).with_this(#has_this))
         }

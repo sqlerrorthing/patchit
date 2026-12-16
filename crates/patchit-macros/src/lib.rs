@@ -8,7 +8,9 @@
 //!
 //! `#[mixin_impl]` on an impl block looks for handler methods (methods with
 //! `#[inject]`, `#[modify_return_value]`, `#[redirect]`, `#[modify_arg]`,
-//! `#[modify_constant]` or `#[overwrite]`). It keeps each method as written
+//! `#[modify_constant]`, `#[overwrite]`, `#[wrap_operation]`,
+//! `#[modify_expression_value]`, `#[wrap_with_condition]` or
+//! `#[modify_receiver]`). It keeps each method as written
 //! and adds:
 //!
 //! * a trampoline, `extern "system" fn __patchit_<name>`: the static native
