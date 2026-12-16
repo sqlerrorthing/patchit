@@ -56,6 +56,10 @@
 //!   cannot get new members, so handlers go to a bridge class
 //!   `<Class>$patchit$Bridge` defined in the class's loader, and natives
 //!   are bound right after it is defined.
+//! * `#[unique]` fields become real fields of classes patched as they
+//!   load. A class that is already loaded cannot get fields: their values
+//!   are kept in a side table instead (see [`crate::unique`]); the
+//!   accessors work the same either way.
 //! * [Runtime classes](patchit_inject::runtime) (`CallbackInfo`, ...) are
 //!   defined once, in the bootstrap class loader.
 //! * Stack map frames are computed with super classes read from the
@@ -77,7 +81,7 @@
 
 mod hierarchy;
 mod library;
-mod sys;
+pub(crate) mod sys;
 
 pub use library::{Init, init};
 
@@ -493,6 +497,30 @@ impl Agent {
                     )
                 },
             );
+            if !out.added_fields.is_empty() {
+                log!(
+                    self,
+                    Verbose,
+                    "{name}: added unique field(s) {}",
+                    out.added_fields.join(", ")
+                );
+            }
+            if !out.skipped_fields.is_empty() {
+                log!(
+                    self,
+                    Verbose,
+                    "{name}: unique field(s) {} kept in a side table (the class was already loaded)",
+                    out.skipped_fields.join(", ")
+                );
+            }
+            if !out.still_final.is_empty() {
+                log!(
+                    self,
+                    Verbose,
+                    "{name}: field(s) {} stay final (the class was already loaded)",
+                    out.still_final.join(", ")
+                );
+            }
         } else {
             log!(self, Verbose, "patched {name} (hand-written transforms)");
         }

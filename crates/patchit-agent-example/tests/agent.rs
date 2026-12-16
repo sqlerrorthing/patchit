@@ -36,11 +36,14 @@ fn agentpath() {
         "[patchit] patched demo/Game (on load, 4 injection point(s), 4 native(s))",
         "[patchit] bound 4 native(s) of demo/Game",
         "[patchit] patched demo/Shop (hand-written transforms)",
-        "[patchit] bound 1 native(s) of demo/Late",
+        "[patchit] bound 2 native(s) of demo/Late",
+        "[patchit] demo/Game: added unique field(s) hits:I, lastBlocked:Ljava/lang/String;",
+        "[patchit] demo/Late: added unique field(s) bonus:I",
     ] {
         assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
     }
     assert!(!stderr.contains("error"), "{stderr}");
+    assert!(!stderr.contains("stay final"), "{stderr}");
 }
 
 struct App {
@@ -122,8 +125,15 @@ fn attach_to_running_jvm() {
     for line in [
         "[patchit] agent attached: 3 patch(es) for 3 class(es)",
         "[patchit] patched demo/Game (retransformed, 4 injection point(s), 4 native(s), defined demo/Game$patchit$Bridge)",
-        "[patchit] patched demo/Late (on load, 1 injection point(s), 1 native(s))",
+        "[patchit] patched demo/Late (on load, 1 injection point(s), 2 native(s))",
+        // Game was loaded before the agent: its unique fields live in a
+        // side table; Late loads afterwards and gets real fields.
+        "[patchit] demo/Game: unique field(s) hits:I, lastBlocked:Ljava/lang/String; kept in a side table",
+        "[patchit] demo/Late: added unique field(s) bonus:I",
         "[patchit] retransformed 2 loaded class(es)",
+        // `final` cannot be dropped on retransformation; JNI still writes
+        // the instance field (armor=3 in the report).
+        "[patchit] demo/Game: field(s) armor:I stay final",
         "[patchit] patched demo/Late (retransformed as on load,",
         "defined demo/Game$patchit$Bridge2",
         "[patchit] retransformed 3 loaded class(es)",

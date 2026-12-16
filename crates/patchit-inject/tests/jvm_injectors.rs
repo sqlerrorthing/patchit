@@ -212,3 +212,109 @@ fn runtime_classes_are_valid() {
         "{out}"
     );
 }
+
+#[test]
+fn unique_fields_are_added_and_initialized() {
+    let Some(home) = require_jdk("unique_fields_are_added_and_initialized") else {
+        return;
+    };
+    let dir = compile_package(&home, "uq", "inject-uq");
+    let mut h = Hierarchy::new();
+    for f in ["Counter", "Base", "Hooks", "Main"] {
+        h.add_bytes(&std::fs::read(dir.join(format!("uq/{f}.class"))).unwrap())
+            .unwrap();
+    }
+    let mut t = Transformer::new();
+    t.add(
+        Patch::new("CounterMixin")
+            .target("uq/Counter")
+            .unique(UniqueField::new("kills", "I", FieldInit::constant(3)))
+            .unique(UniqueField::new(
+                "big",
+                "J",
+                FieldInit::constant(1i64 << 40),
+            ))
+            .unique(UniqueField::new("ratio", "D", FieldInit::constant(0.5f64)))
+            .unique(UniqueField::new("flag", "Z", FieldInit::constant(1)))
+            .unique(
+                UniqueField::new("label", "Ljava/lang/String;", FieldInit::constant("hi"))
+                    .access(patchit_classfile::AccessFlags::PUBLIC),
+            )
+            .unique(UniqueField::new(
+                "name",
+                "Ljava/lang/String;",
+                FieldInit::Handler(Handler::static_method(
+                    "uq/Hooks",
+                    "initName",
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                )),
+            ))
+            .unique(UniqueField::new(
+                "empty",
+                "Ljava/lang/Object;",
+                FieldInit::JvmDefault,
+            ))
+            .mutable("limit")
+            .mutable("TOKEN")
+            .mutable("missing"),
+    );
+    let path = dir.join("uq/Counter.class");
+    let bytes = std::fs::read(&path).unwrap();
+    let out = t
+        .transform(&bytes, &TransformEnv::define(&h))
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.added_fields.len(), 7);
+    assert!(out.skipped_fields.is_empty());
+    assert!(out.still_final.is_empty());
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].contains("no field missing"));
+    std::fs::write(&path, &out.class).unwrap();
+
+    let mut c = tool(&home, "java");
+    c.arg("-Xverify:all")
+        .arg("-cp")
+        .arg(&dir)
+        .arg("uq.Main")
+        .arg("final");
+    let line = "kills=3(p) big=1099511627776(p) ratio=0.5(p) flag=true(p) label=hi \
+                name=named:t7(p) empty=null(p)";
+    assert_eq!(
+        run(c),
+        format!(
+            "{line}\n{}\nfinal false false limit=99 token=tok\n",
+            line.replace("t7", "t3")
+        )
+    );
+
+    // Retransforming: nothing is added, the rest of the patch still applies.
+    let out = t
+        .transform(&bytes, &TransformEnv::retransform(&h))
+        .unwrap()
+        .unwrap();
+    assert!(out.added_fields.is_empty());
+    assert_eq!(out.skipped_fields.len(), 7);
+    assert_eq!(out.skipped_fields[0], "kills:I");
+    assert_eq!(out.still_final, ["limit:I", "TOKEN:Ljava/lang/Object;"]);
+}
+
+#[test]
+fn unique_field_errors() {
+    let Some(home) = require_jdk("unique_field_errors") else {
+        return;
+    };
+    let dir = compile_package(&home, "uq", "inject-uq-errors");
+    let bytes = std::fs::read(dir.join("uq/Counter.class")).unwrap();
+    let h = Hierarchy::new();
+    let err = |f: UniqueField| {
+        let mut t = Transformer::new();
+        t.add(Patch::new("M").target("uq/Counter").unique(f));
+        t.transform(&bytes, &TransformEnv::define(&h))
+            .unwrap_err()
+            .to_string()
+    };
+    let e = err(UniqueField::new("x", "I", FieldInit::constant(1)));
+    assert!(e.contains("already has a field"), "{e}");
+    let e = err(UniqueField::new("y", "J", FieldInit::constant(1)));
+    assert!(e.contains("does not fit"), "{e}");
+}

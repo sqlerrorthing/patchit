@@ -54,6 +54,12 @@
 //! the transformer declares — in the target class when it may still get
 //! new members, otherwise in a generated bridge class. See [`handler`].
 //!
+//! # Unique fields
+//!
+//! A patch can add fields to its targets ([`Patch::unique`]), each with a
+//! mandatory initial value set in the constructors. A class that is
+//! already loaded cannot get fields; see [`unique`].
+//!
 //! # Runtime classes
 //!
 //! Some injectors need Java classes at run time, e.g. Mixin-style
@@ -107,6 +113,7 @@ pub mod point;
 mod registry;
 pub mod runtime;
 mod transformer;
+pub mod unique;
 
 pub use edit::{ClassEditor, MethodEditor};
 pub use error::{Error, ErrorKind, Location, Result};
@@ -120,3 +127,4 @@ pub use transformer::{
     Applied, DEFAULT_BRIDGE_SUFFIX, GeneratedClass, TransformEnv, TransformOutput, Transformer,
     apply,
 };
+pub use unique::{FieldInit, UniqueField};

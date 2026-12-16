@@ -37,6 +37,26 @@
 //! [`MixinHeader::View`] names the wrapped binding; a handler may also take
 //! `this: Game`, which is checked against it at compile time.
 //!
+//! # Unique fields
+//!
+//! Named fields of a mixin struct marked `#[unique(default = ..)]` are added
+//! to the target class (Mixin's `@Unique`), each with a mandatory default:
+//!
+//! ```ignore
+//! #[mixin(target = Game)]
+//! struct GameMixin {
+//!     #[unique(default = 0)]
+//!     hits: i32,
+//!     #[unique(default = |env| env.new_string("none"))]
+//!     last: JString,
+//! }
+//! // in a handler: let n = self.hits(env)?; self.set_hits(env, n + 1)?;
+//! ```
+//!
+//! A class patched while loading gets real fields, set in its constructors
+//! right after `super(...)`. A class that is already loaded cannot get
+//! fields; the values then live in a side table. See [`unique`].
+//!
 //! # How it fits together
 //!
 //! The macros turn every handler into two things:
@@ -137,6 +157,7 @@ mod mapped;
 mod mixin;
 mod operation;
 mod types;
+pub mod unique;
 
 #[doc(hidden)]
 pub mod __private;

@@ -34,6 +34,7 @@
 mod at;
 mod handler;
 mod remap;
+mod unique;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -67,6 +68,8 @@ struct MixinArgs {
     priority: Option<LitInt>,
     /// The type the mixin wraps, when it is not the single typed target.
     view: Option<Type>,
+    /// Fields of the targets whose `final` is dropped.
+    mutable: Vec<LitStr>,
 }
 
 impl Parse for MixinArgs {
@@ -74,6 +77,7 @@ impl Parse for MixinArgs {
         let mut targets = Vec::new();
         let mut priority = None;
         let mut view = None;
+        let mut mutable = Vec::new();
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
@@ -86,11 +90,22 @@ impl Parse for MixinArgs {
                 }
                 "priority" => priority = Some(input.parse()?),
                 "view" => view = Some(input.parse()?),
+                "mutable" => {
+                    if input.peek(syn::token::Bracket) {
+                        let content;
+                        syn::bracketed!(content in input);
+                        mutable
+                            .extend(Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?);
+                    } else {
+                        mutable.push(input.parse()?);
+                    }
+                }
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "unknown key `{other}`; expected target, targets, priority or view"
+                            "unknown key `{other}`; expected target, targets, priority, view \
+                             or mutable"
                         ),
                     ));
                 }
@@ -106,6 +121,7 @@ impl Parse for MixinArgs {
             targets,
             priority,
             view,
+            mutable,
         })
     }
 }
@@ -153,6 +169,16 @@ fn with_lifetime(ty: &Type, lifetime: &str) -> Type {
 /// take it as `&self`. The wrapped type is the target binding for a single
 /// typed target, `view = Type` if given (e.g. a common super class of
 /// several targets), and `JObject` otherwise.
+///
+/// `mutable = ["hp", ..]` drops `final` from those fields of the targets
+/// (Mixin's `@Mutable`) when the class is patched as it loads; names are
+/// looked up in the targets' mappings.
+///
+/// Named fields marked `#[unique(default = .., name = "..", public)]` are
+/// added to the target class, with an accessor (`self.hits(env)`) and a
+/// setter (`self.set_hits(env, v)`) on the mixin type. The default is a
+/// literal, `null`, a closure `|env| ..` / `|env, this| ..` returning a
+/// `Result`, or an expression. See `patchit::unique`.
 #[proc_macro_attribute]
 pub fn mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = syn::parse_macro_input!(attr as MixinArgs);
@@ -164,13 +190,17 @@ pub fn mixin(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> {
-    if !matches!(item.fields, syn::Fields::Unit) {
-        return Err(syn::Error::new_spanned(
-            &item.fields,
-            "a mixin is a unit struct (`struct PlayerMixin;`): it stands for the target \
-             instance. Keep mod state in Rust statics; #[unique]/#[shadow] fields come later",
-        ));
-    }
+    let unique_fields = match &item.fields {
+        syn::Fields::Unit => Vec::new(),
+        syn::Fields::Named(n) => unique::parse_fields(n)?,
+        syn::Fields::Unnamed(_) => {
+            return Err(syn::Error::new_spanned(
+                &item.fields,
+                "a mixin is a unit struct (`struct PlayerMixin;`) or has named \
+                 #[unique(default = ..)] fields: it stands for the target instance",
+            ));
+        }
+    };
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &item.generics,
@@ -230,7 +260,31 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
     };
     let jobject = quote!(::patchit::jni::objects::JObject);
     let jni = quote!(::patchit::jni);
+    let (unique_items, unique_builds) = unique::expand(name, &unique_fields);
+    let mutable = &args.mutable;
+    let unique_fn = if unique_fields.is_empty() && mutable.is_empty() {
+        quote!()
+    } else {
+        quote! {
+            fn unique_fields(__b: &mut ::patchit::MixinBuilder<'_>) -> ::patchit::Result<()> {
+                #unique_builds
+                #(
+                    for __n in ::patchit::__private::field_runtime_names(
+                        <Self>::__PATCHIT_TARGETS,
+                        #mutable,
+                    ) {
+                        __b.mutable(__n);
+                    }
+                )*
+                ::core::result::Result::Ok(())
+            }
+        }
+    };
     Ok(quote! {
+        impl<'local> #name<'local> {
+            #unique_items
+        }
+
         #(#attrs)*
         #[repr(transparent)]
         #[derive(Default)]
@@ -336,6 +390,7 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
             fn targets() -> ::std::vec::Vec<&'static str> {
                 ::std::vec![#(#targets),*]
             }
+            #unique_fn
         }
     })
 }

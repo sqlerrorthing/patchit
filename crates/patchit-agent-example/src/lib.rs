@@ -45,22 +45,42 @@ use patchit::prelude::*;
 
 patchit::java_class! {
     pub Game => demo.Game,
-    fields { hp: jint },
+    fields { hp: jint, armor: jint },
 }
 
 patchit::java_class! {
     pub Late => demo.Late,
 }
 
-#[mixin(target = Game)]
-struct GameMixin;
+/// Unique fields: added to `Game` when it is patched on load, kept in a
+/// side table when it was already loaded (attach). The accessors
+/// (`self.hits(env)`, `self.set_hits(env, ..)`) work the same either way.
+///
+/// `mutable` drops `final` from `Game.armor` when `Game` is patched on
+/// load (Mixin's `@Mutable`); the binding's setter writes it in both cases.
+#[mixin(target = Game, mutable = ["armor"])]
+struct GameMixin {
+    /// Calls of `damage`, blocked or not.
+    #[unique(default = 0)]
+    hits: i32,
+    /// What was blocked last.
+    #[unique(default = "none")]
+    last_blocked: JString,
+}
 
 #[mixin_impl]
 impl GameMixin {
     /// Damage that would take more than the remaining hp is ignored.
     #[inject(method = "damage", at = head, cancellable)]
     fn on_damage(&self, env: &mut Env, amount: i32, ci: &mut CallbackInfo) -> Result<()> {
+        let hits = self.hits(env)?;
+        self.set_hits(env, hits + 1)?;
+        // `armor` is final in Java.
+        let armor = self.armor(env)?;
+        self.set_armor(env, armor + 1)?;
         if amount > self.hp(env)? {
+            let s = env.new_string(format!("{amount}"))?;
+            self.set_last_blocked(env, s)?;
             ci.cancel(env)?;
         }
         Ok(())
@@ -76,9 +96,12 @@ impl GameMixin {
         method = "title",
         at = invoke("Ldemo/Game;format(Ljava/lang/String;)Ljava/lang/String;")
     )]
-    fn shout(env: &mut Env, s: JString, original: Operation<JString>) -> Result<JString> {
+    /// Also appends the unique fields: `#hits/last_blocked`.
+    fn shout(&self, env: &mut Env, s: JString, original: Operation<JString>) -> Result<JString> {
         let r = original.call(env, (s,))?;
-        Ok(env.new_string(r.to_string().to_uppercase())?)
+        let hits = self.hits(env)?;
+        let last = self.last_blocked(env)?.to_string();
+        Ok(env.new_string(format!("{}#{hits}/{last}", r.to_string().to_uppercase()))?)
     }
 
     #[modify_constant(method = "maxHp", constant = int(100))]
@@ -87,14 +110,20 @@ impl GameMixin {
     }
 }
 
+/// A unique field whose default is computed in Rust (an expression, or a
+/// closure `|env| ..` / `|env, this| ..` returning a `Result`): on load it
+/// is set by every constructor of `Late` through a native call.
 #[mixin(target = Late)]
-struct LateMixin;
+struct LateMixin {
+    #[unique(default = |_env, _this| Ok::<_, patchit::Error>(40 + 1))]
+    bonus: i32,
+}
 
 #[mixin_impl]
 impl LateMixin {
     #[modify_return_value(method = "value")]
-    fn value(original: i32) -> i32 {
-        original + 41
+    fn value(&self, env: &mut Env, original: i32) -> Result<i32> {
+        Ok(original + self.bonus(env)?)
     }
 }
 

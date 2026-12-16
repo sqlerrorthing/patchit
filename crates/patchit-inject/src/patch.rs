@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::injector::Injector;
 use crate::member::MemberRef;
 use crate::point::At;
+use crate::unique::UniqueField;
 
 /// Default priority of a patch, as in Mixin.
 pub const DEFAULT_PRIORITY: i32 = 1000;
@@ -29,6 +30,12 @@ pub struct Patch {
     pub targets: Vec<String>,
     pub priority: i32,
     pub injections: Vec<Injection>,
+    /// Fields added to the targets (Mixin's `@Unique` fields), see
+    /// [`crate::unique`].
+    pub fields: Vec<UniqueField>,
+    /// Fields of the targets whose `final` is dropped (Mixin's
+    /// `@Mutable`), by runtime name. See [`Patch::mutable`].
+    pub mutable: Vec<String>,
 }
 
 impl Patch {
@@ -38,6 +45,8 @@ impl Patch {
             targets: Vec::new(),
             priority: DEFAULT_PRIORITY,
             injections: Vec::new(),
+            fields: Vec::new(),
+            mutable: Vec::new(),
         }
     }
 
@@ -54,6 +63,29 @@ impl Patch {
 
     pub fn inject(mut self, injection: Injection) -> Self {
         self.injections.push(injection);
+        self
+    }
+
+    /// Drops `final` from the field `name` of the targets (Mixin's
+    /// `@Mutable`), so writing it (through JNI, or bytecode outside the
+    /// constructor) is well defined and the JIT does not fold it as a
+    /// constant.
+    ///
+    /// Only when the class may change members (defined, or a jar):
+    /// retransformation cannot change modifiers, and the field stays
+    /// `final` (see [`TransformOutput::still_final`](crate::TransformOutput)).
+    /// JNI can still write it then, but compiled code may keep using the
+    /// old value of a `static final` field. Compile-time constants
+    /// (`static final int X = 5`, `final String S = ".."`) are copied into
+    /// the code that reads them by `javac` and cannot be changed this way.
+    pub fn mutable(mut self, name: &str) -> Self {
+        self.mutable.push(name.to_owned());
+        self
+    }
+
+    /// Adds a field to the targets, see [`crate::unique`].
+    pub fn unique(mut self, field: UniqueField) -> Self {
+        self.fields.push(field);
         self
     }
 }

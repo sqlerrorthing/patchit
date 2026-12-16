@@ -9,6 +9,7 @@ use jni::objects::{JClass, JClassLoader};
 use jni::strings::JNIString;
 use patchit_inject::{
     At, AtSpec, Handler, HandlerId, Injection, NativeMethod, Patch, PointRegistry, Transformer,
+    UniqueField,
 };
 
 use crate::error::{Error, Result};
@@ -25,6 +26,12 @@ pub trait MixinHeader {
     type View<'local>: JavaType;
     /// Internal names of the target classes.
     fn targets() -> Vec<&'static str>;
+    /// Adds the mixin's `#[unique]` fields (and the natives of their
+    /// default values) to the patch.
+    fn unique_fields(b: &mut MixinBuilder<'_>) -> Result<()> {
+        let _ = b;
+        Ok(())
+    }
 }
 
 /// What [`#[mixin_impl]`](crate::mixin_impl) generates: the injections and
@@ -114,6 +121,19 @@ impl MixinBuilder<'_> {
         self
     }
 
+    /// Drops `final` from a field of the targets (runtime name), see
+    /// [`Patch::mutable`].
+    pub fn mutable(&mut self, field: &str) -> &mut Self {
+        self.patch.mutable.push(field.to_owned());
+        self
+    }
+
+    /// Adds a field to the targets (see [`patchit_inject::unique`]).
+    pub fn unique(&mut self, field: UniqueField) -> &mut Self {
+        self.patch.fields.push(field);
+        self
+    }
+
     /// The patch being built, e.g. to add injections by hand.
     pub fn patch_mut(&mut self) -> &mut Patch {
         &mut self.patch
@@ -183,6 +203,7 @@ impl Mixins {
             natives: Vec::new(),
             points: &self.points,
         };
+        M::unique_fields(&mut b)?;
         M::build(&mut b)?;
         let MixinBuilder { patch, natives, .. } = b;
         for n in natives {

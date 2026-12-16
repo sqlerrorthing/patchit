@@ -271,6 +271,87 @@ undefined behavior. `tests/e2e_*.rs` run every injector in a real JVM
 (`-Xverify:all -Xcheck:jni`), with natives in the target and in a bridge
 class.
 
+### Unique fields: `#[unique]`
+
+A mixin can add fields to its target (Mixin's `@Unique` fields). Each one
+needs a default value:
+
+```rust
+#[mixin(target = Game)]
+struct GameMixin {
+    #[unique(default = 0)]
+    hits: i32,
+    #[unique(default = "none")]                // String constant
+    last: JString,
+    #[unique(default = |env| env.new_string("x"))] // computed in Rust
+    tag: JString,
+    #[unique(default = null, name = "owner", public)]
+    owner: JObject,
+}
+
+#[mixin_impl]
+impl GameMixin {
+    #[inject(method = "damage", at = head)]
+    fn on_damage(&self, env: &mut Env) -> patchit::Result<()> {
+        let n = self.hits(env)?;
+        self.set_hits(env, n + 1)
+    }
+}
+```
+
+Defaults: numbers, `true`/`false`, string literals, `null`, a closure
+`|env| ..` or `|env, this| ..` returning a `Result`, or any expression. The
+Java name is the field's name in lowerCamelCase (`name = ".."` to choose
+it); fields are `private` unless marked `public`. Each field gets an
+accessor and a setter on the mixin type.
+
+Where the value lives depends on how the class was patched:
+
+* **Patched while loading** (`ClassFileLoadHook`, a jar): a real field.
+  It is initialized in every constructor that calls `super(...)`, right
+  after that call (before code injected at `CTOR_HEAD`). Constants are
+  written as bytecode constants (zero/`null`: nothing to do), closures and
+  expressions through a native call.
+* **Already loaded** (attach, library mode): JVMTI forbids adding fields on
+  retransformation (stock HotSpot rejects any schema change, whatever the
+  threads are doing: instances already on the heap have a fixed layout).
+  The value goes to a side table in Rust instead, created from the default
+  on first access. The accessors find out which case applies per class
+  (once, via `GetFieldID`), so mixin code is the same either way.
+
+The side table keys instances by JVMTI object tags (an environment of its
+own, `SetTag`/`GetTag`; the field-id cache is keyed by class tags) in
+sharded maps, and drops values when the JVM reports the instance
+collected (`ObjectFree`). Where tagging is not available it falls back to
+`System.identityHashCode` plus weak references. Either way a reference
+value is held by a global reference, so a value that points back to its own
+instance keeps it alive.
+
+### No `@Shadow`; `mutable` instead of `@Mutable`
+
+Mixin needs `@Shadow` to reach the target's members from Java code. Here
+the mixin derefs to the target's binding, and JNI ignores access
+modifiers, so every field and method of the binding (private ones too,
+with `patchit-bindgen`'s private members on) is already there:
+`self.hp(env)`, `self.set_hp(env, 5)`.
+
+Bindings have setters for `final` fields as well. To make writing one well
+defined, name it in `mutable`: the transformer drops `final` when it
+patches the class as it loads.
+
+```rust
+#[mixin(target = Game, mutable = ["armor"])]
+struct GameMixin;
+// in a handler: self.set_armor(env, 10)?;
+```
+
+A class that is already loaded keeps the modifier (retransformation cannot
+change it; the agent logs it). JNI still writes an instance field then.
+For a `static final` field, compiled code may keep using the old value.
+Compile-time constants (`static final int X = 5`, also an instance
+`final` field with a constant initializer) are copied by `javac` into the
+code that reads them, so no patcher can change them.
+
 ## Mappings at compile time
 
 Code is written against *named* identifiers (Yarn, Mojang's names, ...);

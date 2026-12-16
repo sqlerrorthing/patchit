@@ -22,6 +22,7 @@ pub const JVMTI_PHASE_LIVE: c_int = 4;
 pub const JVMTI_EVENT_VM_INIT: c_int = 50;
 pub const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: c_int = 54;
 pub const JVMTI_EVENT_CLASS_PREPARE: c_int = 56;
+pub const JVMTI_EVENT_OBJECT_FREE: c_int = 83;
 const FIRST_EVENT: c_int = 50;
 const LAST_EVENT: c_int = 88;
 
@@ -41,6 +42,8 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    pub const CAN_TAG_OBJECTS: usize = 0;
+    pub const CAN_GENERATE_OBJECT_FREE_EVENTS: usize = 32;
     pub const CAN_RETRANSFORM_CLASSES: usize = 37;
 
     pub fn set(&mut self, bit: usize) -> &mut Self {
@@ -77,6 +80,7 @@ pub type ClassPrepare = unsafe extern "system" fn(
     thread: jobject,
     klass: jclass,
 );
+pub type ObjectFree = unsafe extern "system" fn(jvmti: *mut jvmtiEnv, tag: jlong);
 pub type VmInit =
     unsafe extern "system" fn(jvmti: *mut jvmtiEnv, jni: *mut jni::sys::JNIEnv, thread: jobject);
 
@@ -102,6 +106,10 @@ impl EventCallbacks {
     }
     pub fn class_file_load_hook(&mut self, f: ClassFileLoadHook) -> &mut Self {
         self.cb[(JVMTI_EVENT_CLASS_FILE_LOAD_HOOK - FIRST_EVENT) as usize] = f as *const c_void;
+        self
+    }
+    pub fn object_free(&mut self, f: ObjectFree) -> &mut Self {
+        self.cb[(JVMTI_EVENT_OBJECT_FREE - FIRST_EVENT) as usize] = f as *const c_void;
         self
     }
     pub fn class_prepare(&mut self, f: ClassPrepare) -> &mut Self {
@@ -268,6 +276,20 @@ impl Jvmti {
         let v = unsafe { std::slice::from_raw_parts(p, n as usize) }.to_vec();
         self.deallocate(p.cast());
         Ok(v)
+    }
+
+    /// Function 106: the tag of an object (0: none).
+    pub fn get_tag(&self, object: jobject) -> Result<jlong> {
+        let mut t: jlong = 0;
+        let f = func!(self, 106, fn(jobject, *mut jlong));
+        check(unsafe { f(self.0, object, &mut t) })?;
+        Ok(t)
+    }
+
+    /// Function 107.
+    pub fn set_tag(&self, object: jobject, tag: jlong) -> Result<()> {
+        let f = func!(self, 107, fn(jobject, jlong));
+        check(unsafe { f(self.0, object, tag) })
     }
 
     /// Function 122.
