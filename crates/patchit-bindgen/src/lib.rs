@@ -48,7 +48,9 @@
 //! `snake_case` names (`getHealth` → `get_health`; overloads get their
 //! parameter types appended: `damage_float`), signatures use the bindings
 //! of other generated classes where there are any, and `is_instance_of`
-//! lists the generated super types. Each binding also carries its named
+//! lists the generated super types. `extends` names the nearest super class
+//! among them, whose methods and fields can be used directly on the
+//! binding of the subclass. Each binding also carries its named
 //! and runtime member names, which `#[mixin_impl]` uses to resolve
 //! `method = "..."` at compile time.
 //!

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use patchit_bindgen::Builder;
 use patchit_bindgen::mappings::Mappings;
+use patchit_classfile::{ClassBuilder, Hierarchy};
 
 fn classes() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../patchit-mapped-example/classes")
@@ -123,4 +124,31 @@ fn proguard_set_gives_the_same_names() {
         .generate()
         .unwrap();
     assert_eq!(a.to_string(), b.to_string());
+}
+
+#[test]
+fn bindings_extend_the_nearest_bound_super_class() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("extends");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, parent) in [
+        ("p/Top", "java/lang/Object"),
+        ("p/Hidden", "p/Top"),
+        ("p/Sub", "p/Hidden"),
+    ] {
+        let bytes = ClassBuilder::new(name)
+            .super_class(parent)
+            .to_bytes(&Hierarchy::new())
+            .unwrap();
+        let file = dir.join(format!("{}.class", &name[2..]));
+        std::fs::write(file, bytes).unwrap();
+    }
+    let b = Builder::new()
+        .classes_dir(&dir)
+        .allow("p.**")
+        .deny("p.Hidden")
+        .generate()
+        .unwrap();
+    let code = b.to_string();
+    assert_eq!(code.matches("extends = {").count(), 1, "{code}");
+    assert!(code.contains("extends = { Top }"), "{code}");
 }

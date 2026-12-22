@@ -152,6 +152,15 @@ fn push_operation<'a>(
         desc: c.desc.clone().into(),
         interface: c.interface,
     })));
+    if let Some(desc) = c.cast_desc() {
+        // Checks the result, as the call of the outermost handler does.
+        b.emit(Insn::Ldc(Constant::MethodType(desc.into())))
+            .invokevirtual(
+                "java/lang/invoke/MethodHandle",
+                "asType",
+                "(Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+            );
+    }
     let count = inner.is_some() as usize + step.with_this as usize + c.locals.len();
     b.iconst(count as i32).anewarray("java/lang/Object");
     let mut i = 0;

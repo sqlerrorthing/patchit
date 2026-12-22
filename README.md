@@ -287,6 +287,11 @@ mixins.add::<GameMixin>()?;
 mixins.register_natives(env, &out.name, &class, &out.natives)?;
 ```
 
+A class without a binding is a `JObject` in handlers (an array of them a
+`JObjectArray`). A binding with `extends = { Entity }`, which
+`patchit-bindgen` writes by itself, has the methods and fields of `Entity`
+too.
+
 `GameMixin` becomes `struct GameMixin<'local>(Game<'local>)`, a `jni`
 reference type that derefs to the target binding: handlers take the
 instance as `&self`, and `env.cast_local::<GameMixin>(..)`,

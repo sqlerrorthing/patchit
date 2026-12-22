@@ -63,8 +63,49 @@ const fn starts_with(s: &str, prefix: &str) -> bool {
     true
 }
 
-/// Whether `desc` is `(` + `params` concatenated + `)` + `ret`.
-const fn desc_matches(desc: &str, params: &[&str], ret: Option<&str>) -> bool {
+/// The end of the type that starts at `d[i]`.
+const fn type_end(d: &[u8], mut i: usize) -> usize {
+    while i < d.len() && d[i] == b'[' {
+        i += 1;
+    }
+    if i < d.len() && d[i] == b'L' {
+        while i < d.len() && d[i] != b';' {
+            i += 1;
+        }
+    }
+    i + 1
+}
+
+/// Whether the type at `d[i..end]` is `given` or, if `loose`, one that
+/// `given` can stand for: `Object` for any class or array, `Object[]` for
+/// any array of those.
+const fn type_matches(given: &str, d: &[u8], i: usize, end: usize, loose: bool) -> bool {
+    if end > d.len() {
+        return false;
+    }
+    let g = given.as_bytes();
+    let mut same = g.len() == end - i;
+    let mut k = 0;
+    while same && k < g.len() {
+        same = g[k] == d[i + k];
+        k += 1;
+    }
+    if same || !loose {
+        return same;
+    }
+    let element = if eq(given, "Ljava/lang/Object;") {
+        i
+    } else if eq(given, "[Ljava/lang/Object;") && d[i] == b'[' {
+        i + 1
+    } else {
+        return false;
+    };
+    d[element] == b'L' || d[element] == b'['
+}
+
+/// Whether `desc` is `(` + `params` concatenated + `)` + `ret`; see
+/// [`type_matches`] for `loose`.
+const fn desc_matches(desc: &str, params: &[&str], ret: Option<&str>, loose: bool) -> bool {
     let d = desc.as_bytes();
     if d.is_empty() || d[0] != b'(' {
         return false;
@@ -72,37 +113,22 @@ const fn desc_matches(desc: &str, params: &[&str], ret: Option<&str>) -> bool {
     let mut i = 1;
     let mut p = 0;
     while p < params.len() {
-        let s = params[p].as_bytes();
-        let mut k = 0;
-        while k < s.len() {
-            if i >= d.len() || d[i] != s[k] {
-                return false;
-            }
-            i += 1;
-            k += 1;
+        if i >= d.len() || d[i] == b')' {
+            return false;
         }
+        let end = type_end(d, i);
+        if !type_matches(params[p], d, i, end, loose) {
+            return false;
+        }
+        i = end;
         p += 1;
     }
     if i >= d.len() || d[i] != b')' {
         return false;
     }
-    i += 1;
     match ret {
         None => true,
-        Some(r) => {
-            let r = r.as_bytes();
-            if d.len() - i != r.len() {
-                return false;
-            }
-            let mut k = 0;
-            while k < r.len() {
-                if d[i + k] != r[k] {
-                    return false;
-                }
-                k += 1;
-            }
-            true
-        }
+        Some(r) => type_matches(r, d, i + 1, d.len(), loose),
     }
 }
 
@@ -112,6 +138,7 @@ const fn method_matches(
     params: Option<&[&str]>,
     ret: Option<&str>,
     desc: Option<&str>,
+    loose: bool,
 ) -> bool {
     if !eq(m.named, name) || m.desc.is_empty() || m.desc.as_bytes()[0] != b'(' {
         return false;
@@ -122,7 +149,7 @@ const fn method_matches(
             starts_with(m.desc, d)
         }
         (Some(d), _) => eq(m.desc, d),
-        (None, Some(p)) => desc_matches(m.desc, p, ret),
+        (None, Some(p)) => desc_matches(m.desc, p, ret, loose),
         (None, None) => true,
     }
 }
@@ -140,7 +167,8 @@ pub enum Resolve {
 /// Resolves a named method of one target to its runtime name. `params`
 /// and `ret` are descriptors of the handler's types (runtime names), or
 /// `desc` is a full descriptor (runtime names). `<init>`/`<clinit>` and
-/// targets without a member table resolve to `name` itself.
+/// targets without a member table resolve to `name` itself. Where no method
+/// has the handler's types, `Object` stands for types without a binding.
 pub const fn resolve_method(
     target: &TargetNames,
     name: &'static str,
@@ -151,21 +179,27 @@ pub const fn resolve_method(
     if target.members.is_empty() || (!name.is_empty() && name.as_bytes()[0] == b'<') {
         return Resolve::Found(name);
     }
-    let mut found: Option<&'static str> = None;
-    let mut i = 0;
-    while i < target.members.len() {
-        let m = &target.members[i];
-        if method_matches(m, name, params, ret, desc) {
-            match found {
-                Some(f) if !eq(f, m.runtime) => return Resolve::Ambiguous,
-                _ => found = Some(m.runtime),
+    let mut loose = false;
+    loop {
+        let mut found: Option<&'static MemberName> = None;
+        let mut i = 0;
+        while i < target.members.len() {
+            let m = &target.members[i];
+            if method_matches(m, name, params, ret, desc, loose) {
+                match found {
+                    Some(f) if !eq(f.runtime, m.runtime) || loose && !eq(f.desc, m.desc) => {
+                        return Resolve::Ambiguous;
+                    }
+                    _ => found = Some(m),
+                }
             }
+            i += 1;
         }
-        i += 1;
-    }
-    match found {
-        Some(f) => Resolve::Found(f),
-        None => Resolve::NotFound,
+        match found {
+            Some(f) => return Resolve::Found(f.runtime),
+            None if loose => return Resolve::NotFound,
+            None => loose = true,
+        }
     }
 }
 
@@ -217,9 +251,16 @@ pub fn method_refs(
             push((name, None));
             continue;
         }
-        for m in t.members {
-            if method_matches(m, name, params, ret, desc) {
-                push((m.runtime, Some(m.desc)));
+        for loose in [false, true] {
+            let mut any = false;
+            for m in t.members {
+                if method_matches(m, name, params, ret, desc, loose) {
+                    push((m.runtime, Some(m.desc)));
+                    any = true;
+                }
+            }
+            if any {
+                break;
             }
         }
     }
@@ -256,6 +297,26 @@ mod tests {
                 named: "damage",
                 desc: "(D)V",
                 runtime: "d",
+            },
+            MemberName {
+                named: "give",
+                desc: "(ILb;[[Lc;)Ld;",
+                runtime: "f",
+            },
+            MemberName {
+                named: "give",
+                desc: "(ILjava/lang/Object;[Ljava/lang/Object;)V",
+                runtime: "g",
+            },
+            MemberName {
+                named: "take",
+                desc: "(Lb;)V",
+                runtime: "h",
+            },
+            MemberName {
+                named: "take",
+                desc: "(Lc;)V",
+                runtime: "h",
             },
             MemberName {
                 named: "hp",
@@ -295,6 +356,24 @@ mod tests {
         assert_eq!(
             resolve_method(&GAME, "<init>", None, None, None),
             Resolve::Found("<init>")
+        );
+        // `Object` for a type without a binding, if no method has it.
+        let object = "Ljava/lang/Object;";
+        let objects = "[Ljava/lang/Object;";
+        let give = |p: &[&str], r| resolve_method(&GAME, "give", Some(p), r, None);
+        assert_eq!(give(&["I", object, objects], None), Resolve::Found("g"));
+        assert_eq!(
+            give(&["I", object, objects], Some(object)),
+            Resolve::Found("f")
+        );
+        assert_eq!(give(&["I", "Lb;", object], None), Resolve::Found("f"));
+        assert_eq!(give(&[object, object, object], None), Resolve::NotFound);
+        assert_eq!(give(&["I", objects, object], None), Resolve::NotFound);
+        assert_eq!(give(&["I", object], None), Resolve::NotFound);
+        // Two overloads that `Object` does not tell apart.
+        assert_eq!(
+            resolve_method(&GAME, "take", Some(&[object]), None, None),
+            Resolve::Ambiguous
         );
         const _: () = check_method(&[GAME], "tick", Some(&["I"]), Some("V"), None);
         assert_eq!(

@@ -362,11 +362,19 @@ pub fn apply(
             let inj = &patch.injections[ii];
             loc.injection = Some(inj.name.clone());
             let mut total = 0;
-            let selected: BTreeSet<usize> = inj
-                .methods
-                .iter()
-                .flat_map(|s| select_methods(class, s))
-                .collect();
+            let mut selected = BTreeSet::new();
+            for s in &inj.methods {
+                let found = select_methods(class, s);
+                if s.loose && s.desc.is_some() && found.len() > 1 {
+                    return Err(Error::new(ErrorKind::Unsupported(format!(
+                        "the handler's types fit {} overloads of {s}: give the descriptor in \
+                         `method = \"name(..)..\"`, or use bindings for more of the types",
+                        found.len()
+                    )))
+                    .fill(&loc));
+                }
+                selected.extend(found);
+            }
             for mi in selected {
                 let m = &class.methods[mi];
                 let method_name = format!("{}{}", m.name, m.desc);

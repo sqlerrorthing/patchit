@@ -104,6 +104,13 @@
 //! implements [`JavaType`], [`FromJni`] (parameters) or [`IntoJni`] (return
 //! values).
 //!
+//! A class without a binding is `JObject`, and an array of such objects
+//! `JObjectArray`: `fn tick(env: &mut Env, should_keep_ticking: JObject)`
+//! fits `tick(BooleanSupplier)`. A method that has exactly the handler's
+//! types goes first; several overloads that fit only this way are an error.
+//! A `JObject` the handler returns is cast to the type Java needs, so a
+//! wrong object is a `ClassCastException`.
+//!
 //! Descriptors are computed from these types, so `method = "tick"` needs no
 //! descriptor: the macros build `tick(I)V`-style selectors from the
 //! handler's signature.
@@ -260,6 +267,21 @@ pub mod prelude {
 ///     pub Player => com.example.Player,
 ///     methods { fn heal(amount: jfloat) },
 ///     fields { health: jfloat },
+/// }
+/// ```
+///
+/// `extends = { Entity }` names the binding of the super class (or of one
+/// further up). The binding then derefs to it instead of to `JObject`, so
+/// its methods and fields can be used directly: `player.get_id(env)` for
+/// `Entity.getId()`. `patchit-bindgen` writes it for the nearest super class
+/// it generates. Interfaces and other super types go to `is_instance_of`,
+/// and are reached with `as_ref()`:
+///
+/// ```ignore
+/// patchit::java_class! {
+///     pub Player => com.example.Player,
+///     type_map = { Entity => com.example.Entity },
+///     extends = { Entity },
 /// }
 /// ```
 ///

@@ -9,7 +9,7 @@ public class Main {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
         "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
-        "Dynamic", "Old", "OldInterface_", "Wraps", "Names", "Early", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
+        "Dynamic", "Old", "OldInterface_", "Wraps", "Names", "Early", "Loose", "Overloads", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -289,6 +289,46 @@ class Early {
     int k = 4;
     class In { int get() { return k; } }
     static String run() { return "" + new Early().new In().get(); }
+}
+
+/** `Object` fits both `take`s. */
+class Overloads {
+    static String take(Integer a) { return "int"; }
+    static String take(Thread a) { return "thread"; }
+    static String run() { return take(1) + take((Thread) null); }
+}
+
+/** Types that the mixins have no bindings for. */
+class Loose implements Comparable<Loose> {
+    public int compareTo(Loose o) { return 1; }
+    static class Item {
+        final String name;
+        Item(String name) { this.name = name; }
+        int size() { return name.length(); }
+        public String toString() { return "<" + name + ">"; }
+    }
+    static class Big extends Item {
+        private final int name = 7;
+        Big(String name) { super(name); }
+        int size() { return super.size() * 100; }
+        int number() { return name; }
+    }
+    static Item pick(Item a, Item[] all) { return a; }
+    static Item pick(int a) { return new Item("int" + a); }
+    static Item get() { return new Item("got"); }
+    static Item wrapped(Item a) { return pick(a, new Item[] {new Item("other")}); }
+    static Item wrong(Item a) { return pick(a, null); }
+    static Item wrongInner(Item a) { return pick(a, null); }
+    static String[][] names() { return new String[][] {{"x"}, {"y"}}; }
+    static String parent(Big b) { return ""; }
+    static String run() {
+        Item a = new Item("a"), b = new Item("b");
+        String s = pick(a, new Item[] {b}) + "" + pick(3) + get() + wrapped(a) + names()[0][0];
+        try { s += " " + wrong(a).size(); } catch (ClassCastException e) { s += " refused"; }
+        try { s += " " + wrongInner(a).size(); } catch (ClassCastException e) { s += " refused"; }
+        s += " " + new Loose().compareTo(new Loose());
+        return s + " " + parent(new Big("big"));
+    }
 }
 
 /** Locals that handlers change. */

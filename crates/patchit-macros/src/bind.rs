@@ -10,7 +10,7 @@
 //! mappings, mistakes) goes to `bind_java_type!` as it is, which also gives
 //! its error messages.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
@@ -19,10 +19,17 @@ use syn::{Attribute, Ident, LitBool, LitStr, Token, Visibility, braced, brackete
 pub fn expand(input: TokenStream) -> TokenStream {
     match Binding::parse.parse2(input.clone()) {
         Ok(b) => b.generate(),
+        // `bind_java_type!` has no such section.
+        Err(e) if has_extends(&input) => e.into_compile_error(),
         Err(_) => quote! {
             ::patchit::jni::bind_java_type! { jni = ::patchit::jni, #input }
         },
     }
+}
+
+fn has_extends(input: &TokenStream) -> bool {
+    let is_key = |t: TokenTree| matches!(t, TokenTree::Ident(i) if i == "extends");
+    input.clone().into_iter().any(is_key)
 }
 
 /// (name, `JValue` variant, accessor of `JValueOwned`, descriptor)
@@ -561,6 +568,8 @@ struct Binding {
     class: String,
     /// `is_instance_of`: the `as_<stem>` name, the type, its class.
     supers: Vec<(Option<Ident>, TokenStream, String)>,
+    /// `extends`: the type the binding dereferences to.
+    parent: Option<TokenStream>,
     ctors: Vec<Method>,
     methods: Vec<Method>,
     fields: Vec<Field>,
@@ -625,10 +634,12 @@ impl Binding {
             name,
             class,
             supers: Vec::new(),
+            parent: None,
             ctors: Vec::new(),
             methods: Vec::new(),
             fields: Vec::new(),
         };
+        let mut extends = None;
         for (key, body) in sections {
             let parse = |input: ParseStream| -> syn::Result<()> {
                 while !input.is_empty() {
@@ -648,6 +659,16 @@ impl Binding {
                                 _ => return Err(input.error("not a class")),
                             }
                         }
+                        "extends" => {
+                            let path = input.call(syn::Path::parse_mod_style)?;
+                            match types.by_name(&path)? {
+                                Ty::Ref(p, c) if b.parent.is_none() => {
+                                    extends = Some((p.clone(), c));
+                                    b.parent = Some(p);
+                                }
+                                _ => return Err(input.error("not a class, or a second one")),
+                            }
+                        }
                         _ => return Err(syn::Error::new(key.span(), "unknown section")),
                     }
                     comma(input)?;
@@ -656,6 +677,11 @@ impl Binding {
             };
             if key != "type_map" {
                 parse.parse2(body)?;
+            }
+        }
+        if let Some((ty, class)) = extends {
+            if !b.supers.iter().any(|s| s.2 == class) {
+                b.supers.push((None, ty, class));
             }
         }
         Ok(b)
@@ -843,6 +869,10 @@ impl Binding {
             quote!(#as_stem #convert)
         });
 
+        let target = match &self.parent {
+            Some(parent) => quote!(#parent<'local>),
+            None => quote!(#jobject<'local>),
+        };
         quote! {
             #(#attrs)*
             #doc
@@ -919,11 +949,11 @@ impl Binding {
                 }
 
                 impl<'local> ::core::ops::Deref for #name<'local> {
-                    type Target = #jobject<'local>;
+                    type Target = #target;
 
                     #[inline]
                     fn deref(&self) -> &Self::Target {
-                        &self.0
+                        ::core::convert::AsRef::as_ref(self)
                     }
                 }
 
@@ -1087,6 +1117,30 @@ mod tests {
         assert_eq!(b.fields[0].java, "count");
         assert_eq!(b.fields[0].set.as_ref().unwrap().name, "_set_count");
         assert!(b.fields[1].set.is_none());
+    }
+
+    #[test]
+    fn extends_is_the_deref_target() {
+        let code = |t| expand(t).to_string();
+        let of = |ty: &str| format!("type Target = {ty}");
+        let plain = code(quote!(A => x.A, type_map = { B => x.B }, is_instance_of = { B }));
+        assert!(!plain.contains(&of("B < 'local >")), "{plain}");
+        let sub = code(quote!(A => x.A, type_map = { B => x.B }, extends = { B }));
+        assert!(sub.contains(&of("B < 'local >")), "{sub}");
+        // `B` is a super type too, once.
+        for t in [
+            quote!(A => x.A, type_map = { B => x.B }, extends = { B }),
+            quote!(A => x.A, type_map = { B => x.B }, extends = { B }, is_instance_of = { B }),
+        ] {
+            assert_eq!(Binding::parse.parse2(t).unwrap().supers.len(), 1);
+        }
+        for t in [
+            quote!(A => x.A, extends = { Unknown }),
+            quote!(A => x.A, extends = { jint }),
+            quote!(A => x.A, type_map = { B => x.B, C => x.C }, extends = { B, C }),
+        ] {
+            assert!(code(t).contains("compile_error"));
+        }
     }
 
     #[test]

@@ -396,6 +396,16 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
         let list: Vec<_> = supers.into_iter().collect();
         let _ = writeln!(out, "        is_instance_of = {{ {} }},", list.join(", "));
     }
+    // The nearest super class that has a binding: its methods can be called
+    // directly.
+    let mut parent = c.super_name.clone();
+    while let Some(s) = parent {
+        if let Some(l) = ctx.locs.get(&s) {
+            let _ = writeln!(out, "        extends = {{ {} }},", l.path_from(from));
+            break;
+        }
+        parent = ctx.classes.get(&s).and_then(|i| i.super_name.clone());
+    }
     if !ctors.is_empty() {
         let _ = write!(out, "        constructors {{\n{ctors}        }},\n");
     }
