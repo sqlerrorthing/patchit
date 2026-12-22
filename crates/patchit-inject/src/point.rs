@@ -15,7 +15,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use patchit_classfile::{ClassNode, Code, Constant, Insn, MethodNode, Opcode};
+use patchit_classfile::hierarchy::{ClassInfo, from_fn as hierarchy_fn};
+use patchit_classfile::{
+    ClassNode, Code, Constant, Insn, JStr, MethodNode, Opcode, SlotTypes, VType,
+};
 
 use crate::error::{ErrorKind, Result};
 use crate::member::MemberRef;
@@ -180,6 +183,16 @@ impl At {
     /// Reads and writes of a field, e.g. `field("Lcom/x/P;speed:F")`.
     pub fn field(target: &str) -> Result<Self> {
         Ok(At::new(FieldAccess::new(MemberRef::parse(target)?)))
+    }
+
+    /// Reads (`Get`), writes (`Set`) or the length of the arrays held by a
+    /// field, e.g. `array(ArrayOp::Get, "Lcom/x/Inv;slots")`. See
+    /// [`ArrayAccess`] for other arrays.
+    pub fn array(op: ArrayOp, field: &str) -> Result<Self> {
+        Ok(At::new(ArrayAccess {
+            field: Some(MemberRef::parse(field)?),
+            ..ArrayAccess::new(op)
+        }))
     }
 
     /// `new` of the given class (internal name), e.g.
@@ -529,6 +542,148 @@ impl InjectionPoint for FieldAccess {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+/// What is done with an array, see [`ArrayAccess`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayOp {
+    /// `a[i]`
+    Get,
+    /// `a[i] = v`
+    Set,
+    /// `a.length`
+    Length,
+}
+
+impl ArrayOp {
+    /// What `op` does with an array, if anything.
+    pub fn of(op: Opcode) -> Option<ArrayOp> {
+        use Opcode::*;
+        Some(match op {
+            Iaload | Laload | Faload | Daload | Aaload | Baload | Caload | Saload => ArrayOp::Get,
+            Iastore | Lastore | Fastore | Dastore | Aastore | Bastore | Castore | Sastore => {
+                ArrayOp::Set
+            }
+            Arraylength => ArrayOp::Length,
+            _ => return None,
+        })
+    }
+}
+
+/// The type of the array `op` is about to access, as a descriptor. `None`
+/// if it is not an array for certain (`null`).
+pub(crate) fn accessed_array(op: Opcode, types: &SlotTypes<'_>) -> Option<String> {
+    let depth = match ArrayOp::of(op)? {
+        ArrayOp::Length => 1,
+        ArrayOp::Get => 2,
+        ArrayOp::Set if matches!(op, Opcode::Lastore | Opcode::Dastore) => 4,
+        ArrayOp::Set => 3,
+    };
+    let slot = types.stack.len().checked_sub(depth)?;
+    match &types.stack[slot] {
+        VType::Object(t) if t.as_bytes().first() == Some(&b'[') => Some(t.to_string()),
+        _ => None,
+    }
+}
+
+/// Reads and writes of array elements, and reads of the length (Mixin's
+/// `FIELD` with `args = "array=get"`, `"array=set"` or `"array=length"`).
+///
+/// Which array it is follows from data flow, so an array that was first
+/// put into a local variable is found too.
+#[derive(Debug, Clone)]
+pub struct ArrayAccess {
+    pub op: ArrayOp,
+    /// Only arrays read from this field in the same method, including the
+    /// arrays inside an array of arrays.
+    pub field: Option<MemberRef>,
+    /// Only arrays of this type, e.g. `[I`.
+    pub ty: Option<String>,
+}
+
+impl ArrayAccess {
+    pub fn new(op: ArrayOp) -> Self {
+        ArrayAccess {
+            op,
+            field: None,
+            ty: None,
+        }
+    }
+}
+
+/// Class that stands for the elements of the arrays of the field looked for.
+const FROM_FIELD: &str = "patchit/$FromField";
+
+impl InjectionPoint for ArrayAccess {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        let mut found: Vec<(usize, Opcode)> = cx
+            .code
+            .real_insns()
+            .filter_map(|(n, i)| Some((n, i.opcode()?)))
+            .filter(|(_, op)| ArrayOp::of(*op) == Some(self.op))
+            .collect();
+        if found.is_empty() || self.field.is_none() && self.ty.is_none() {
+            out.extend(found.into_iter().map(|(n, _)| n));
+            return Ok(());
+        }
+        let types = |field: Option<&MemberRef>| -> Result<Vec<Option<String>>> {
+            let mut m = cx.method.clone();
+            let code = m.code.insert(cx.code.clone());
+            for insn in &mut code.insns {
+                let Insn::Field {
+                    op: Opcode::Getfield | Opcode::Getstatic,
+                    owner,
+                    name,
+                    desc,
+                } = insn
+                else {
+                    continue;
+                };
+                if field.is_some_and(|f| f.matches(owner, name, desc)) {
+                    let d = desc.to_string();
+                    let dims = d.len() - d.trim_start_matches('[').len();
+                    if dims > 0 {
+                        *desc = JStr::from(format!("{}L{FROM_FIELD};", "[".repeat(dims)));
+                    }
+                }
+            }
+            let mut labels = Vec::new();
+            for (n, _) in found.iter().rev() {
+                let l = code.new_label();
+                code.insns.insert(*n, Insn::Label(l));
+                labels.push(l);
+            }
+            labels.reverse();
+            // Only arrays matter, so any other type may count as `Object`.
+            let any = hierarchy_fn(|_| {
+                Some(ClassInfo {
+                    super_name: Some("java/lang/Object".into()),
+                    is_interface: false,
+                })
+            });
+            let types = m.types_at(&labels, &cx.class.name, &any)?;
+            Ok(found
+                .iter()
+                .zip(types)
+                .map(|((_, op), t)| accessed_array(*op, &t?))
+                .collect())
+        };
+        let mut keep = vec![true; found.len()];
+        if let Some(f) = &self.field {
+            for (k, t) in keep.iter_mut().zip(types(Some(f))?) {
+                *k &= t.is_some_and(|t| t.trim_start_matches('[') == format!("L{FROM_FIELD};"));
+            }
+        }
+        if let Some(want) = &self.ty {
+            for (k, t) in keep.iter_mut().zip(types(None)?) {
+                *k &= t.as_ref() == Some(want);
+            }
+        }
+        let mut keep = keep.into_iter();
+        found.retain(|_| keep.next().unwrap());
+        out.extend(found.into_iter().map(|(n, _)| n));
         Ok(())
     }
 }

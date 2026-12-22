@@ -33,7 +33,7 @@ use std::sync::{Mutex, OnceLock};
 use jni::Env;
 use jni::JValue;
 use jni::JValueOwned;
-use jni::ids::JFieldID;
+use jni::ids::{JFieldID, JStaticFieldID};
 use jni::objects::{Global, JClass, JObject, Weak};
 use jni::signature::{JavaType as SigType, Primitive};
 use jni::strings::JNIString;
@@ -48,6 +48,15 @@ use crate::types::{FromJni, IntoJni, RawRef};
 pub struct UniqueSpec {
     pub name: &'static str,
     pub desc: &'static str,
+    /// A field of the class, not of each instance: the functions here then
+    /// take the class object for the instance.
+    pub is_static: bool,
+}
+
+impl UniqueSpec {
+    fn key(&self) -> Key {
+        (self.name, self.desc, self.is_static)
+    }
 }
 
 /// Where a unique field of an instance lives.
@@ -59,11 +68,18 @@ pub enum Storage {
     SideTable,
 }
 
-type Key = (&'static str, &'static str);
+type Key = (&'static str, &'static str, bool);
+
+/// The id of a real field.
+#[derive(Clone, Copy)]
+enum FieldId {
+    Instance(JFieldID),
+    Static(JStaticFieldID),
+}
 
 /// Per field: the classes seen so far and their field id (`None`: no such
 /// field, use the side table).
-type Classes = Vec<(Weak<JClass<'static>>, Option<JFieldID>)>;
+type Classes = Vec<(Weak<JClass<'static>>, Option<FieldId>)>;
 
 static FIELDS: Mutex<Option<HashMap<Key, Classes>>> = Mutex::new(None);
 
@@ -171,13 +187,23 @@ fn from_jvalue<A: Copy + 'static>(v: JValueOwned<'_>) -> A {
     }
 }
 
+/// The class whose field `spec` is.
+fn class_of<'l>(env: &mut Env<'l>, obj: &JObject<'_>, spec: &UniqueSpec) -> Result<JClass<'l>> {
+    if !spec.is_static {
+        return Ok(env.get_object_class(obj)?);
+    }
+    let class = env.new_local_ref(obj)?;
+    // Safety: for a static field, `obj` is a class.
+    Ok(unsafe { JClass::from_raw(env, class.into_raw()) })
+}
+
 /// Where the unique field `spec` of `obj` lives (and its field id).
-fn lookup(env: &mut Env<'_>, obj: &JObject<'_>, spec: &UniqueSpec) -> Result<Option<JFieldID>> {
+fn lookup(env: &mut Env<'_>, obj: &JObject<'_>, spec: &UniqueSpec) -> Result<Option<FieldId>> {
     if let Some(t) = tags(env) {
         return t.lookup(env, obj, spec);
     }
-    let key = (spec.name, spec.desc);
-    let class = env.get_object_class(obj)?;
+    let key = spec.key();
+    let class = class_of(env, obj, spec)?;
     let found = {
         let mut fields = FIELDS.lock().unwrap();
         let list = fields
@@ -331,12 +357,20 @@ where
 {
     check_type::<T>(spec)?;
     non_null(obj, spec)?;
-    let key = (spec.name, spec.desc);
+    let key = spec.key();
     let abi: T::Abi = match lookup(env, obj, spec)? {
         Some(id) => {
             // Safety: `id` is the field `spec` of `obj`'s class, whose type
             // is `spec.desc`.
-            let v = unsafe { env.get_field_unchecked(obj, id, sig_type(spec.desc))? };
+            let v = match id {
+                FieldId::Instance(id) => unsafe {
+                    env.get_field_unchecked(obj, id, sig_type(spec.desc))?
+                },
+                FieldId::Static(id) => {
+                    let class = class_of(env, obj, spec)?;
+                    unsafe { env.get_static_field_unchecked(&class, id, sig_type(spec.desc))? }
+                }
+            };
             from_jvalue(v)
         }
         None => {
@@ -399,11 +433,17 @@ pub fn set<T: IntoJni>(
             };
             // Safety: `id` is the field `spec` of `obj`'s class and `v` has
             // its type.
-            unsafe { env.set_field_unchecked(obj, id, v)? };
+            match id {
+                FieldId::Instance(id) => unsafe { env.set_field_unchecked(obj, id, v)? },
+                FieldId::Static(id) => {
+                    let class = class_of(env, obj, spec)?;
+                    unsafe { env.set_static_field_unchecked(&class, id, v)? }
+                }
+            }
         }
         None => {
             let slot = to_slot(env, a)?;
-            let key = (spec.name, spec.desc);
+            let key = spec.key();
             if let Some(t) = tags(env) {
                 t.put::<T::Abi>(env, obj, key, slot, false)?;
             } else {
@@ -440,11 +480,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 const SHARDS: usize = 16;
 
-enum Record {
-    /// An instance: its unique fields kept in the side table.
-    Object(Vec<(Key, Slot)>),
-    /// A class: per unique field, its field id or `None` (side table).
-    Class(Vec<(Key, Option<JFieldID>)>),
+/// What is known about a tagged object.
+#[derive(Default)]
+struct Record {
+    /// Its unique fields kept in the side table.
+    values: Vec<(Key, Slot)>,
+    /// If it is a class: per unique field, the field id or `None` (side
+    /// table).
+    ids: Vec<(Key, Option<FieldId>)>,
 }
 
 struct Tags {
@@ -539,26 +582,24 @@ impl Tags {
         env: &mut Env<'_>,
         obj: &JObject<'_>,
         spec: &UniqueSpec,
-    ) -> Result<Option<JFieldID>> {
+    ) -> Result<Option<FieldId>> {
         self.drain();
-        let key = (spec.name, spec.desc);
-        let class = env.get_object_class(obj)?;
+        let key = spec.key();
+        let class = class_of(env, obj, spec)?;
         let t = self.tag(class.as_raw(), true)?;
-        let cached = match self.shard(t).lock().unwrap().get(&t) {
-            Some(Record::Class(list)) => list.iter().find(|(k, _)| *k == key).map(|(_, id)| *id),
-            _ => None,
-        };
+        let cached = self.shard(t).lock().unwrap().get(&t).and_then(|r| {
+            let found = r.ids.iter().find(|(k, _)| *k == key);
+            found.map(|(_, id)| *id)
+        });
         let id = match cached {
             Some(id) => id,
             None => {
                 // Outside the lock: GetFieldID may initialize the class.
                 let id = field_id(env, &class, spec)?;
                 let mut shard = self.shard(t).lock().unwrap();
-                let r = shard.entry(t).or_insert_with(|| Record::Class(Vec::new()));
-                if let Record::Class(list) = r {
-                    if !list.iter().any(|(k, _)| *k == key) {
-                        list.push((key, id));
-                    }
+                let list = &mut shard.entry(t).or_default().ids;
+                if !list.iter().any(|(k, _)| *k == key) {
+                    list.push((key, id));
                 }
                 id
             }
@@ -578,12 +619,10 @@ impl Tags {
             return Ok(None);
         }
         let shard = self.shard(t).lock().unwrap();
-        match shard.get(&t) {
-            Some(Record::Object(list)) => match list.iter().find(|(k, _)| *k == key) {
-                Some((_, s)) => from_slot(env, s).map(Some),
-                None => Ok(None),
-            },
-            _ => Ok(None),
+        let values = shard.get(&t).map_or(&[][..], |r| &r.values);
+        match values.iter().find(|(k, _)| *k == key) {
+            Some((_, s)) => from_slot(env, s).map(Some),
+            None => Ok(None),
         }
     }
 
@@ -598,10 +637,7 @@ impl Tags {
     ) -> Result<Option<A>> {
         let t = self.tag(obj.as_raw(), true)?;
         let mut shard = self.shard(t).lock().unwrap();
-        let r = shard.entry(t).or_insert_with(|| Record::Object(Vec::new()));
-        let Record::Object(list) = r else {
-            return Err(Error::msg("a class object cannot have unique fields"));
-        };
+        let list = &mut shard.entry(t).or_default().values;
         match list.iter_mut().find(|(k, _)| *k == key) {
             Some((_, s)) if keep => from_slot(env, s).map(Some),
             Some((_, s)) => {
@@ -620,9 +656,17 @@ fn tag_err(e: crate::agent::sys::JvmtiError) -> Error {
     Error::msg(format!("JVMTI tags: {e}"))
 }
 
-fn field_id(env: &mut Env<'_>, class: &JClass<'_>, spec: &UniqueSpec) -> Result<Option<JFieldID>> {
+fn field_id(env: &mut Env<'_>, class: &JClass<'_>, spec: &UniqueSpec) -> Result<Option<FieldId>> {
     let sig = jni::signature::RuntimeFieldSignature::from_str(spec.desc)?;
-    match env.get_field_id(class, JNIString::from(spec.name), sig.field_signature()) {
+    let name = JNIString::from(spec.name);
+    let id = if spec.is_static {
+        env.get_static_field_id(class, name, sig.field_signature())
+            .map(FieldId::Static)
+    } else {
+        env.get_field_id(class, name, sig.field_signature())
+            .map(FieldId::Instance)
+    };
+    match id {
         Ok(id) => Ok(Some(id)),
         Err(jni::errors::Error::FieldNotFound { .. }) => Ok(None),
         Err(e) => Err(e.into()),
@@ -650,10 +694,7 @@ pub fn side_table_len(env: &Env<'_>) -> usize {
                     s.lock()
                         .unwrap()
                         .values()
-                        .map(|r| match r {
-                            Record::Object(v) => v.len(),
-                            Record::Class(_) => 0,
-                        })
+                        .map(|r| r.values.len())
                         .sum::<usize>()
                 })
                 .sum()

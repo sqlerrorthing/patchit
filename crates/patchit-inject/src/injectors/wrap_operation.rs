@@ -3,6 +3,7 @@ use patchit_classfile::{CodeBuilder, Constant, Handle, HandleKind, Insn, Opcode}
 use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
 use crate::injector::{InjectContext, Injector, InsnHandle};
+use crate::point::ArrayOp;
 use crate::runtime::{OPERATION, OPERATION_BOOTSTRAP};
 
 use super::operand::{replace, replaceable};
@@ -24,6 +25,9 @@ use super::operand::{replace, replaceable};
 /// | `putfield O.f:T` | `(LO; T Operation [this])V` |
 /// | `getstatic O.f:T` | `(Operation [this])T` |
 /// | `putstatic O.f:T` | `(T Operation [this])V` |
+/// | `a[i]` of a `T[]` | `([T I Operation [this])T` |
+/// | `a[i] = v` | `([T I T Operation [this])V` |
+/// | `a.length` | `([T Operation [this])I` |
 /// | `new O(A)` | `(A Operation [this])LO;` |
 /// | `invokedynamic m(A)R` | `(A Operation [this])R` |
 ///
@@ -103,12 +107,39 @@ fn method_handle<'a>(insn: &Insn<'a>) -> Option<Handle<'a>> {
             desc: desc.clone(),
             interface: false,
         },
+        // `MethodHandles.arrayLength` is newer (Java 9).
+        Insn::Simple(Opcode::Arraylength) => Handle {
+            kind: HandleKind::InvokeStatic,
+            owner: "java/lang/reflect/Array".into(),
+            name: "getLength".into(),
+            desc: "(Ljava/lang/Object;)I".into(),
+            interface: false,
+        },
         _ => return None,
     })
 }
 
-/// Pushes the `Operation` that does what `insn` does.
-fn push_operation<'a>(b: &mut CodeBuilder<'_, 'a>, insn: Insn<'a>) {
+/// Pushes the `Operation` that does what `insn` does, whose operands are
+/// `operands`.
+fn push_operation<'a>(b: &mut CodeBuilder<'_, 'a>, insn: Insn<'a>, operands: &[String]) {
+    let array = insn.opcode().and_then(ArrayOp::of);
+    if let Some(access @ (ArrayOp::Get | ArrayOp::Set)) = array {
+        b.emit(Insn::Ldc(Constant::Class(operands[0].clone().into())))
+            .invokestatic(
+                "java/lang/invoke/MethodHandles",
+                match access {
+                    ArrayOp::Get => "arrayElementGetter",
+                    _ => "arrayElementSetter",
+                },
+                "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;",
+            )
+            .invokestatic(
+                OPERATION,
+                "of",
+                "(Ljava/lang/invoke/MethodHandle;)Lpatchit/runtime/Operation;",
+            );
+        return;
+    }
     if let Some(handle) = method_handle(&insn) {
         b.emit(Insn::Ldc(Constant::MethodHandle(handle)));
         b.invokestatic(
@@ -175,7 +206,7 @@ impl Injector for WrapOperation {
             let callee = cx.handler(&self.handler, &desc)?;
             // The operands stay on the stack; the operation goes on top.
             let mut b = replace(cx, h)?;
-            push_operation(&mut b, insn);
+            push_operation(&mut b, insn, &op.operands);
             if this.is_some() {
                 b.aload(0);
             }

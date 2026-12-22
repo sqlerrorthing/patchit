@@ -174,7 +174,8 @@ impl Injection {
     /// Passes the value a local variable of the target method has at the
     /// point to the handler, as an extra last parameter (MixinExtras'
     /// `@Local`). Works with every injector; several locals are passed in
-    /// the order they were added. It is an error if the variable cannot be
+    /// the order they were added. A [`LocalSelector::mutable`] one can be
+    /// changed by the handler. It is an error if the variable cannot be
     /// found at some point.
     pub fn local(mut self, selector: LocalSelector) -> Self {
         self.locals.push(selector);

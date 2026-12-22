@@ -4,7 +4,7 @@ use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
 use crate::injector::{InjectContext, Injector, InsnHandle};
 
-use super::operand::{operation, wants_args};
+use super::operand::{operation_at, wants_args};
 
 /// Runs a call of a `void` method or a field write only if a handler
 /// returns `true` (MixinExtras' `@WrapWithCondition`).
@@ -17,6 +17,7 @@ use super::operand::{operation, wants_args};
 /// | `invokevirtual`/`invokeinterface`/`invokespecial O.m(A)V` | `(LO; A [args...] [this])Z` |
 /// | `putfield O.f:T` | `(LO; T [args...] [this])Z` |
 /// | `putstatic O.f:T` | `(T [args...] [this])Z` |
+/// | `a[i] = v` of a `T[]` | `([T I T [args...] [this])Z` |
 ///
 /// When it returns `false`, the operands are dropped and the operation is
 /// skipped. Several conditions on the same operation all have to agree;
@@ -73,7 +74,7 @@ impl Injector for WrapWithCondition {
 
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
-            let op = cx.insn(h).and_then(operation);
+            let op = operation_at(cx, h)?;
             let Some(op) = op.filter(|o| o.result == "V") else {
                 return Err(ErrorKind::UnsupportedTarget {
                     injector: self.name().into(),

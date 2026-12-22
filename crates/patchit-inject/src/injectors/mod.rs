@@ -34,7 +34,7 @@ mod redirect;
 mod wrap_operation;
 mod wrap_with_condition;
 
-pub use crate::local::LocalSelector;
+pub use crate::local::{CapturedLocal, LocalSelector};
 pub use inject::Inject;
 pub use modify_arg::ModifyArg;
 pub use modify_args::ModifyArgs;

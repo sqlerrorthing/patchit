@@ -6,7 +6,7 @@ use patchit_classfile::{Code, CodeBuilder, Insn, Opcode};
 
 use crate::error::{ErrorKind, Result};
 use crate::injector::{InjectContext, InsnHandle};
-use crate::point::ConstValue;
+use crate::point::{ArrayOp, ConstValue, accessed_array};
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -82,6 +82,40 @@ pub(crate) fn operation(insn: &Insn<'_>) -> Option<Operation> {
     }
 }
 
+/// [`operation`] of the instruction at `h`, or its access of an array,
+/// whose type data flow tells.
+pub(crate) fn operation_at(cx: &InjectContext<'_, '_>, h: InsnHandle) -> Result<Option<Operation>> {
+    let Some(insn) = cx.insn(h) else {
+        return Ok(None);
+    };
+    let Some((op, access)) = insn.opcode().and_then(|op| Some((op, ArrayOp::of(op)?))) else {
+        return Ok(operation(insn));
+    };
+    let types = cx
+        .method()
+        .types_at(&[h.label()], &cx.class().name, cx.hierarchy.0)?
+        .pop()
+        .flatten();
+    let Some(array) = types.and_then(|t| accessed_array(op, &t)) else {
+        return Err(ErrorKind::Unsupported(format!(
+            "the type of the array that {} accesses is not known",
+            op.mnemonic()
+        ))
+        .into());
+    };
+    let elem = array[1..].to_owned();
+    let (operands, result) = match access {
+        ArrayOp::Get => (vec![array, "I".into()], elem),
+        ArrayOp::Set => (vec![array, "I".into(), elem], "V".into()),
+        ArrayOp::Length => (vec![array], "I".into()),
+    };
+    Ok(Some(Operation {
+        operands,
+        result,
+        has_receiver: false,
+    }))
+}
+
 /// The instructions that create an object: `new`, its `dup` and the
 /// constructor call. `index` is that of the `new` or of the call. `None` if
 /// the code there does something else, e.g. calls `super(..)`.
@@ -125,7 +159,7 @@ pub(crate) fn replaceable<'a>(
             }
             _ => None,
         },
-        None => cx.insn(h).and_then(|i| Some((operation(i)?, i.clone()))),
+        None => operation_at(cx, h)?.and_then(|op| Some((op, cx.insn(h)?.clone()))),
     };
     found.ok_or_else(|| {
         ErrorKind::UnsupportedTarget {

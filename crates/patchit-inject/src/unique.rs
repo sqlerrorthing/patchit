@@ -8,7 +8,8 @@
 //! `super(...)` — right after that call, before the rest of the
 //! constructor and before code injected at `CTOR_HEAD`. Constructors that
 //! delegate to `this(...)` are left alone: the constructor they call does
-//! it.
+//! it. A `static` field gets its value when the class is initialized, before
+//! the class's own static initializers run.
 //!
 //! An already loaded class cannot get fields (`RetransformClasses` only
 //! changes method bodies). Then the field is *not* added and its name is
@@ -53,8 +54,8 @@ pub enum FieldInit {
     /// `Object`, `CharSequence`) field.
     Constant(Constant<'static>),
     /// The value returned by a static method `(Ljava/lang/Object;)T`,
-    /// called with the new instance (already past `super(...)`), where `T`
-    /// is the field's descriptor. A [`Handler::Native`] gets a `static
+    /// called with the new instance (already past `super(...)`) or, for a
+    /// static field, `null`, where `T` is the field's descriptor. A [`Handler::Native`] gets a `static
     /// native` method like any other handler.
     Handler(Handler),
 }
@@ -77,7 +78,7 @@ pub struct UniqueField {
     pub name: String,
     /// Field descriptor (`I`, `Ljava/lang/String;`, ...).
     pub desc: String,
-    /// Default: `private`. `static` is not supported yet.
+    /// Default: `private`.
     pub access: AccessFlags,
     pub init: FieldInit,
 }
@@ -104,13 +105,6 @@ impl UniqueField {
     }
 
     fn check(&self) -> Result<()> {
-        if self.access.contains(AccessFlags::STATIC) {
-            return Err(ErrorKind::Unsupported(format!(
-                "unique field {}: static unique fields are not supported yet",
-                self.name
-            ))
-            .into());
-        }
         let d = self.desc.as_bytes();
         let ok = match d.first() {
             Some(b'Z' | b'B' | b'C' | b'S' | b'I' | b'J' | b'F' | b'D') => d.len() == 1,
@@ -158,10 +152,7 @@ pub(crate) fn check_fields(class: &ClassNode<'_>, fields: &[&UniqueField]) -> Re
         return Ok(());
     }
     if class.access.contains(AccessFlags::INTERFACE) {
-        return Err(ErrorKind::Unsupported(
-            "an interface cannot get unique (instance) fields".into(),
-        )
-        .into());
+        return Err(ErrorKind::Unsupported("an interface cannot get unique fields".into()).into());
     }
     for (i, f) in fields.iter().enumerate() {
         f.check()?;
@@ -191,10 +182,13 @@ pub(crate) fn add_fields(
         return Ok(Vec::new());
     }
 
-    // The code that sets every field, emitted once per constructor.
+    // The code that sets the instance fields, emitted once per constructor,
+    // and the static ones.
     let owner = class.name.to_string();
     let mut init: Vec<Insn<'static>> = Vec::new();
+    let mut static_init: Vec<Insn<'static>> = Vec::new();
     for f in fields {
+        let is_static = f.access.contains(AccessFlags::STATIC);
         let value: Vec<Insn<'static>> = match &f.init {
             FieldInit::JvmDefault => continue,
             FieldInit::Constant(c) => vec![push_constant(c)],
@@ -202,7 +196,11 @@ pub(crate) fn add_fields(
                 let desc = FieldInit::handler_desc(&f.desc);
                 let callee = sink.resolve(class, h, &desc)?;
                 vec![
-                    Insn::Var(Opcode::Aload, 0),
+                    if is_static {
+                        Insn::Simple(Opcode::AconstNull)
+                    } else {
+                        Insn::Var(Opcode::Aload, 0)
+                    },
                     Insn::Method {
                         op: Opcode::Invokestatic,
                         owner: JStr::from(callee.owner),
@@ -213,10 +211,15 @@ pub(crate) fn add_fields(
                 ]
             }
         };
-        init.push(Insn::Var(Opcode::Aload, 0));
+        let (init, op) = if is_static {
+            (&mut static_init, Opcode::Putstatic)
+        } else {
+            init.push(Insn::Var(Opcode::Aload, 0));
+            (&mut init, Opcode::Putfield)
+        };
         init.extend(value);
         init.push(Insn::Field {
-            op: Opcode::Putfield,
+            op,
             owner: JStr::from(owner.clone()),
             name: JStr::from(f.name.clone()),
             desc: JStr::from(f.desc.clone()),
@@ -235,6 +238,19 @@ pub(crate) fn add_fields(
     }
 
     let mut touched = Vec::new();
+    if !static_init.is_empty() {
+        let clinit = class.methods.iter().position(|m| m.name == "<clinit>");
+        let mi = clinit.unwrap_or_else(|| {
+            class.add_method(AccessFlags::STATIC, "<clinit>", "()V", |c| {
+                c.return_();
+            });
+            class.methods.len() - 1
+        });
+        if let Some(code) = class.methods[mi].code.as_mut() {
+            code.insns.splice(0..0, static_init);
+            touched.push(mi);
+        }
+    }
     if init.is_empty() {
         return Ok(touched);
     }

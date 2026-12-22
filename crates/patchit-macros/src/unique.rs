@@ -2,6 +2,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Expr, ExprLit, Ident, Lit, LitStr, Token, Type, UnOp, Visibility};
 
@@ -24,6 +25,7 @@ struct UniqueArgs {
     default: Option<(Expr, Span)>,
     name: Option<LitStr>,
     public: bool,
+    is_static: bool,
 }
 
 impl Parse for UniqueArgs {
@@ -32,11 +34,13 @@ impl Parse for UniqueArgs {
             default: None,
             name: None,
             public: false,
+            is_static: false,
         };
         while !input.is_empty() {
-            let key: Ident = input.parse()?;
+            let key = Ident::parse_any(input)?;
             match key.to_string().as_str() {
                 "public" => args.public = true,
+                "static" => args.is_static = true,
                 "default" => {
                     input.parse::<Token![=]>()?;
                     args.default = Some((input.parse()?, key.span()));
@@ -48,7 +52,7 @@ impl Parse for UniqueArgs {
                 other => {
                     return Err(syn::Error::new(
                         key.span(),
-                        format!("unknown key `{other}`; expected default, name or public"),
+                        format!("unknown key `{other}`; expected default, name, public or static"),
                     ));
                 }
             }
@@ -61,12 +65,13 @@ impl Parse for UniqueArgs {
 }
 
 pub struct Field {
-    rust: Ident,
+    pub rust: Ident,
     java: String,
     vis: Visibility,
     docs: Vec<syn::Attribute>,
     ty: Type,
     public: bool,
+    pub is_static: bool,
     default: Default,
 }
 
@@ -146,6 +151,7 @@ pub fn parse_fields(fields: &syn::FieldsNamed) -> syn::Result<Vec<Field>> {
                         default: None,
                         name: None,
                         public: false,
+                        is_static: false,
                     },
                     _ => a.parse_args::<UniqueArgs>()?,
                 });
@@ -173,6 +179,13 @@ pub fn parse_fields(fields: &syn::FieldsNamed) -> syn::Result<Vec<Field>> {
                  (a literal, `null`, a closure `|env| ..` or an expression)",
             ));
         };
+        let default = classify(default)?;
+        if let (Default::Closure(c, 2), true) = (&default, args.is_static) {
+            return Err(syn::Error::new_spanned(
+                c,
+                "a static field has no instance: the default is `|env| ..`",
+            ));
+        }
         let java = match &args.name {
             Some(n) => n.value(),
             None => lower_camel(&rust.to_string()),
@@ -184,15 +197,17 @@ pub fn parse_fields(fields: &syn::FieldsNamed) -> syn::Result<Vec<Field>> {
             docs,
             ty: f.ty.clone(),
             public: args.public,
-            default: classify(default)?,
+            is_static: args.is_static,
+            default,
         });
     }
     Ok(out)
 }
 
 /// Accessors, default functions and trampolines (in `impl<'local>
-/// Name<'local>`), and the body of `MixinHeader::unique_fields`.
-pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
+/// Name<'local>`), and the body of `MixinHeader::unique_fields`. `target` is
+/// the internal name of the target class (the first one).
+pub fn expand(name: &Ident, fields: &[Field], target: &TokenStream) -> (TokenStream, TokenStream) {
     let p = quote!(::patchit::__private);
     let mut items = Vec::new();
     let mut builds = Vec::new();
@@ -208,7 +223,32 @@ pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
         let setter = format_ident!("set_{}", rust);
         let default_fn = format_ident!("__patchit_default_{}", rust);
         let tramp = format_ident!("__patchit_unique_{}", rust);
-        let spec = quote!(#p::UniqueSpec { name: #java, desc: #desc });
+        let is_static = f.is_static;
+        let spec = quote!(#p::UniqueSpec { name: #java, desc: #desc, is_static: #is_static });
+        // Of an instance, or of the class.
+        let (recv, holder, this) = if is_static {
+            (
+                quote!(),
+                quote! {{
+                    static __CLASS: #p::BoundClass = #p::BoundClass::new(#target, &[], &[]);
+                    #p::class_object(&__CLASS, env)?
+                }},
+                quote!(),
+            )
+        } else {
+            (
+                quote!(&self,),
+                quote!(::core::convert::AsRef::<
+                    ::patchit::jni::objects::JObject<'local>,
+                >::as_ref(self)),
+                quote!(&__this,),
+            )
+        };
+        let call_default = if is_static {
+            quote!(Self::#default_fn(env))
+        } else {
+            quote!(self.#default_fn(env))
+        };
 
         let (body, init) = match &f.default {
             Default::Int(e) => (
@@ -273,27 +313,27 @@ pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
         items.push(quote! {
             #[doc(hidden)]
             #[allow(unused_variables, clippy::all)]
-            fn #default_fn(&self, env: &mut ::patchit::Env<'local>) -> ::patchit::Result<#ty> {
+            fn #default_fn(#recv env: &mut ::patchit::Env<'local>) -> ::patchit::Result<#ty> {
                 #body
             }
 
             #(#docs)*
             #[doc = ""]
             #[doc = #get_doc]
-            #vis fn #rust(&self, env: &mut ::patchit::Env<'local>) -> ::patchit::Result<#ty> {
+            #vis fn #rust(#recv env: &mut ::patchit::Env<'local>) -> ::patchit::Result<#ty> {
                 ::patchit::unique::get(
                     env,
-                    ::core::convert::AsRef::<::patchit::jni::objects::JObject<'local>>::as_ref(self),
+                    #holder,
                     &#spec,
-                    |env| self.#default_fn(env),
+                    |env| #call_default,
                 )
             }
 
             #[doc = #set_doc]
-            #vis fn #setter(&self, env: &mut ::patchit::Env<'local>, value: #ty) -> ::patchit::Result<()> {
+            #vis fn #setter(#recv env: &mut ::patchit::Env<'local>, value: #ty) -> ::patchit::Result<()> {
                 ::patchit::unique::set(
                     env,
-                    ::core::convert::AsRef::<::patchit::jni::objects::JObject<'local>>::as_ref(self),
+                    #holder,
                     &#spec,
                     value,
                 )
@@ -318,7 +358,7 @@ pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
                                     ::patchit::RawRef::new(__this),
                                 )
                             };
-                            let __v = <#name<'_>>::#default_fn(&__this, __env)?;
+                            let __v = <#name<'_>>::#default_fn(#this __env)?;
                             ::core::result::Result::Ok(#p::cast(#p::IntoJni::into_abi(__v)))
                         })
                         .resolve::<#p::ThrowRuntimeExAndDefault>()
@@ -329,6 +369,11 @@ pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
             quote!(#p::AccessFlags::PUBLIC)
         } else {
             quote!(#p::AccessFlags::PRIVATE)
+        };
+        let access = if is_static {
+            quote!(#access | #p::AccessFlags::STATIC)
+        } else {
+            access
         };
         builds.push(quote! {
             {

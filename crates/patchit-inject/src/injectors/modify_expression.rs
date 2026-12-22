@@ -2,7 +2,7 @@ use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
 use crate::injector::{InjectContext, Injector, InsnHandle};
 
-use super::operand::expression;
+use super::operand::{expression, operation_at};
 
 /// Passes the value of an expression through a handler (MixinExtras'
 /// `@ModifyExpressionValue`).
@@ -14,6 +14,7 @@ use super::operand::expression;
 /// | a call of a non-void method ([`At::invoke`](crate::At::invoke)) | its return type |
 /// | an `invokedynamic` ([`At::concat`](crate::At::concat), [`At::lambda`](crate::At::lambda)) | its return type |
 /// | a field read (`getfield`/`getstatic`) | the field type |
+/// | an array element ([`At::array`](crate::At::array)) | the element type |
 /// | a constant ([`At::constant`](crate::At::constant)) | as for [`ModifyConstant`](super::ModifyConstant) |
 /// | `new` ([`At::new_instance`](crate::At::new_instance)) | the new object, after its constructor ran |
 /// | `instanceof` / `checkcast` / `arraylength` | `Z` / the cast type / `I` |
@@ -65,7 +66,13 @@ impl Injector for ModifyExpressionValue {
         let loads = cx.this_and_args(self.with_this, self.with_args)?;
         for &h in targets {
             let index = cx.index(h);
-            let Some((ty, end)) = expression(cx.code(), index) else {
+            let found = match expression(cx.code(), index) {
+                None => operation_at(cx, h)?
+                    .filter(|op| op.result != "V")
+                    .map(|op| (op.result, index)),
+                found => found,
+            };
+            let Some((ty, end)) = found else {
                 return Err(ErrorKind::UnsupportedTarget {
                     injector: self.name().into(),
                     insn: format!("{:?}", cx.insn(h)),

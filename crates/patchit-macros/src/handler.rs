@@ -248,6 +248,8 @@ enum Role {
     Value(Type),
     /// `#[local(..)] x: T`: a local variable of the target method.
     Local(Type, LocalArgs),
+    /// `#[local(..)] x: &mut T`: one the handler can change.
+    LocalMut(Type, LocalArgs),
 }
 
 fn last_segment(ty: &Type) -> Option<&syn::PathSegment> {
@@ -456,6 +458,8 @@ struct JniParam {
     /// Index of the handler parameter it feeds.
     index: usize,
     ty: Type,
+    /// Passed in an array, to be changed.
+    cell: bool,
 }
 
 /// `snake_case` -> `lowerCamelCase`, for `#[overwrite]` without `method`.
@@ -523,6 +527,12 @@ fn expand_handler(
                     }
                 }
                 pt.attrs = keep;
+                if let (Some(l), Type::Reference(r)) = (&local, &*pt.ty) {
+                    if r.mutability.is_some() {
+                        roles.push(Role::LocalMut((*r.elem).clone(), l.clone()));
+                        continue;
+                    }
+                }
                 let role = classify(pt)?;
                 roles.push(match (local, role) {
                     (None, role) => role,
@@ -594,6 +604,7 @@ fn expand_handler(
             Role::This(t, _)
             | Role::Value(t)
             | Role::Local(t, _)
+            | Role::LocalMut(t, _)
             | Role::Ci(t, _)
             | Role::Op(t, _, _) => t.clone(),
             Role::Env => unreachable!(),
@@ -605,6 +616,7 @@ fn expand_handler(
     let param = |i: usize| JniParam {
         index: i,
         ty: ty_of(i),
+        cell: matches!(roles[i], Role::LocalMut(..)),
     };
     let mut jni: Vec<JniParam> = Vec::new();
     match kind {
@@ -669,7 +681,7 @@ fn expand_handler(
         .iter()
         .enumerate()
         .filter_map(|(i, r)| match r {
-            Role::Local(_, l) => Some((i, l.clone())),
+            Role::Local(_, l) | Role::LocalMut(_, l) => Some((i, l.clone())),
             _ => None,
         })
         .collect();
@@ -702,10 +714,20 @@ fn expand_handler(
     let generics: Vec<Ident> = (0..jni.len()).map(|i| format_ident!("__A{}", i)).collect();
     let raw_args: Vec<Ident> = (0..jni.len()).map(|i| format_ident!("__j{}", i)).collect();
     let mut converts = Vec::new();
+    let mut stores = Vec::new();
     for (k, jp) in jni.iter().enumerate() {
         let local = format_ident!("__a{}", jp.index);
         let ty = infer_lifetimes(&jp.ty);
         let raw = &raw_args[k];
+        if jp.cell {
+            converts.push(quote! {
+                let mut #local: #ty = #p::cell_get(&mut *__env, #p::cast(#raw))?;
+            });
+            stores.push(quote! {
+                #p::cell_set::<#ty>(&mut *__env, #p::cast(#raw), #local)?;
+            });
+            continue;
+        }
         converts.push(quote! {
             let mut #local: #ty = unsafe {
                 <#ty as #p::FromJni<'_>>::from_abi(&*__env, #p::cast(#raw))
@@ -723,7 +745,7 @@ fn expand_handler(
         let local = format_ident!("__a{}", i);
         match r {
             Role::Env => quote!(&mut *__env),
-            Role::Ci(..) => quote!(&mut #local),
+            Role::Ci(..) | Role::LocalMut(..) => quote!(&mut #local),
             Role::Op(_, _, true) => quote!(&#local),
             Role::This(_, Some(prefix)) => quote!(#prefix #local),
             _ => quote!(#local),
@@ -757,6 +779,7 @@ fn expand_handler(
                 .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
                     #(#converts)*
                     let __r: #ret_infer = #wrap(<#self_infer>::#fn_name(#(#call_args),*))?;
+                    #(#stores)*
                     ::core::result::Result::Ok(#p::cast(#ret_abi_value))
                 })
                 .resolve::<#p::ThrowRuntimeExAndDefault>()
@@ -772,8 +795,20 @@ fn expand_handler(
         let ty = infer_lifetimes(ty);
         quote!(<#ty as #p::JavaType>::Abi)
     };
-    let jni_descs: Vec<_> = jni.iter().map(|j| desc_of(&j.ty)).collect();
-    let jni_abis: Vec<_> = jni.iter().map(|j| abi_of(&j.ty)).collect();
+    let jni_descs: Vec<_> = jni
+        .iter()
+        .map(|j| {
+            let d = desc_of(&j.ty);
+            if j.cell { quote!(#p::cell_desc(#d)) } else { d }
+        })
+        .collect();
+    let jni_abis: Vec<_> = jni
+        .iter()
+        .map(|j| match j.cell {
+            true => quote!(::patchit::RawRef),
+            false => abi_of(&j.ty),
+        })
+        .collect();
     let native_ret: Type = if new_args.is_some() {
         syn::parse_quote!(::patchit::jni::objects::JObjectArray<'_>)
     } else {
@@ -1076,7 +1111,13 @@ fn expand_handler(
     };
     let captures: Vec<_> = locals
         .iter()
-        .map(|(i, l)| l.selector(&desc_of(&ty_of(*i))))
+        .map(|(i, l)| {
+            let sel = l.selector(&desc_of(&ty_of(*i)));
+            match &roles[*i] {
+                Role::LocalMut(..) => quote!(#sel.mutable()),
+                _ => sel,
+            }
+        })
         .collect();
     let build = quote! {
         {

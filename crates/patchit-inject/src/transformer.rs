@@ -10,6 +10,7 @@ use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, L
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::handler::{HandlerSink, NativeMethod, NativePlacement};
 use crate::injector::{Anchors, DynHierarchy, InjectContext, InsnHandle, Shared, local_slot};
+use crate::local::CapturedLocal;
 use crate::local::assignable;
 use crate::member::select_methods;
 use crate::patch::Patch;
@@ -263,7 +264,7 @@ struct Planned {
     method: usize,
     points: Vec<InsnHandle>,
     /// `(type, slot)` of the captured locals at all of `points`.
-    locals: Vec<(String, u16)>,
+    locals: Vec<CapturedLocal>,
 }
 
 type MemberKey = (bool, String, String, u16);
@@ -437,8 +438,12 @@ pub fn apply(
                             .locals
                             .iter()
                             .map(|l| {
-                                let slot = local_slot(class, m, &h_all, l, (h, at), true)?;
-                                Ok((l.ty.clone(), slot))
+                                let slot = local_slot(class, m, &h_all, l, (h, at), !l.mutable)?;
+                                Ok(CapturedLocal {
+                                    ty: l.ty.clone(),
+                                    slot,
+                                    mutable: l.mutable,
+                                })
                             })
                             .collect::<Result<Vec<_>>>()
                             .map_err(|e| e.fill(&mloc))?;

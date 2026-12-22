@@ -9,7 +9,7 @@ public class Main {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
         "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
-        "Dynamic", "Loaders", "Report",
+        "Dynamic", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -240,6 +240,84 @@ class Dynamic {
     }
 }
 
+/** Locals that handlers change. */
+class Mutable {
+    static int all(int a, String s, long l) {
+        boolean z = a > 100;
+        byte b = 1; char c = 'a'; short h = 2; float f = 1.5f; double d = 2.5;
+        int[] arr = {1};
+        Mutable.log(a);
+        log += " " + z + b + c + h + f + d + arr.length + s + l;
+        return a;
+    }
+    static String log = "";
+    static void log(int x) { log += x; }
+    static void fail() { throw new IllegalStateException(); }
+    static int cancel(int a) { a += 1; return a; }
+    static int loop(int n) {
+        int sum = 0;
+        for (int i = 0; i < n; i++) sum += twice(i);
+        return sum;
+    }
+    static int twice(int x) { return x * 2; }
+    static int thrown(int a) {
+        try { twice(a); } catch (IllegalStateException e) { return a; }
+        return -1;
+    }
+    static String run() {
+        int r = all(1, "s", 5);
+        return log + " " + r + " " + cancel(1) + " " + loop(10) + " " + thrown(3);
+    }
+}
+
+/** Array elements. */
+class Elements {
+    int[] slots = {1, 2, 3};
+    final int[] other = {7};
+    static String[] names = {"a", "b"};
+    long[][] grid = {{1, 2}, {3, 4}};
+    boolean[] flags = {true, false};
+    byte[] bytes = {5};
+    int get(int i) { return other[0] * 100 + slots[i]; }
+    int viaLocal(int i) { int[] s = slots; int[] o = other; return s[i] + o[0]; }
+    void set(int i, int v) { slots[i] = v; }
+    void add(int v) { for (int i = 0; i < slots.length; i++) slots[i] += v; }
+    static String name(int i) { return names[i] + i; }
+    long cell(int x, int y) { return grid[x][y]; }
+    void setCell(int x, int y, long v) { grid[x][y] = v; }
+    boolean flag(int i) { return flags[i]; }
+    int byteAt(int i) { return bytes[i]; }
+    int len() { return slots.length + other.length; }
+    static String bounds(int i) {
+        try { return names[i]; } catch (ArrayIndexOutOfBoundsException e) { return "caught"; }
+    }
+    static String run() {
+        Elements e = new Elements();
+        String r = e.get(1) + " " + e.viaLocal(1) + " ";
+        e.set(0, 5);
+        e.set(1, -5);
+        r += Arrays.toString(e.slots) + " ";
+        e.add(1);
+        r += Arrays.toString(e.slots) + " " + name(1) + " " + e.cell(1, 0) + " ";
+        e.setCell(0, 1, 9);
+        return r + Arrays.deepToString(e.grid) + " " + e.flag(0) + e.byteAt(0) + " " + e.len()
+            + " " + bounds(9);
+    }
+}
+
+class Statics {
+    static int base = 5;
+    static int next() { return base; }
+    static String run() { return next() + "," + next() + "," + new Statics().inst(); }
+    int inst() { return 1; }
+}
+
+/** No static initializer of its own. */
+class StaticsNoInit {
+    static int next() { return 1; }
+    static String run() { return next() + "," + next(); }
+}
+
 /** Defined by several class loaders; {@code id} tells the copies apart. */
 class Twice {
     static int id;
@@ -249,11 +327,12 @@ class Twice {
     int m() { return 1; }
     Twice self() { return this; }
     int twice() { return hp * 2; }
+    int count() { return 0; }
     Twice made(int hp) { return new Twice(hp); }
     static String run() {
         Twice t = new Twice(id * 10);
         return t.m() + ":" + (t.self() != t) + ":" + (last != null ? last.hp : -1)
-            + ":" + t.made(3).hp + t.made(4).hp;
+            + ":" + t.made(3).hp + t.made(4).hp + ":" + t.count() + t.count();
     }
 }
 

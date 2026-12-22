@@ -545,3 +545,58 @@ fn invokedynamic_points() {
     assert_eq!(count(lambda().target("Lx/A;").arg("method", "one")), 1);
     assert_eq!(count(AtSpec::new("CONCAT")), 1);
 }
+
+/// Array accesses are told apart by the field the array came from, also
+/// through locals and `dup2` (`a[i] += v`), and by type.
+#[test]
+fn array_points() {
+    let h = Hierarchy::new();
+    let class = ClassBuilder::new("demo/Arr")
+        .field(A::STATIC, "a", "[I")
+        .field(A::STATIC, "b", "[I")
+        .field(A::STATIC, "grid", "[[J")
+        .method(A::STATIC, "m", "(I)V", |c| {
+            let other = c.new_label();
+            // int[] x = a; x[i ? 0 : 1] += 2;
+            c.getstatic("demo/Arr", "a", "[I").astore(1).aload(1);
+            let join = c.new_label();
+            c.iload(0).ifeq(other).iconst(0).goto(join);
+            c.place(other).iconst(1).place(join);
+            c.dup2().iaload().iconst(2).iadd().iastore();
+            // b[0]; grid[0][0]; b.length
+            c.getstatic("demo/Arr", "b", "[I").iconst(0).iaload().pop();
+            c.getstatic("demo/Arr", "grid", "[[J")
+                .iconst(0)
+                .aaload()
+                .iconst(0)
+                .laload()
+                .pop2();
+            c.getstatic("demo/Arr", "b", "[I").arraylength().pop();
+            c.return_();
+        })
+        .to_bytes(&h)
+        .unwrap();
+    let node = patchit_classfile::ClassNode::parse(&class).unwrap();
+    let method = node.methods.iter().find(|m| m.name == "m").unwrap();
+    let cx = PointContext {
+        class: &node,
+        method,
+        code: method.code.as_ref().unwrap(),
+    };
+    let reg = PointRegistry::with_builtins();
+    let count = |spec: AtSpec| reg.resolve(&spec).unwrap().resolve(&cx).unwrap().len();
+    let get = || AtSpec::new("ARRAY_GET");
+    let set = || AtSpec::new("ARRAY_SET");
+    let length = || AtSpec::new("ARRAY_LENGTH");
+    assert_eq!(count(get()), 4);
+    assert_eq!(count(get().target("a")), 1);
+    assert_eq!(count(get().target("Ldemo/Arr;b:[I")), 1);
+    assert_eq!(count(get().target("grid")), 2);
+    assert_eq!(count(get().target("grid").arg("type", "[[J")), 1);
+    assert_eq!(count(get().arg("type", "[I")), 2);
+    assert_eq!(count(set()), 1);
+    assert_eq!(count(set().target("a")), 1);
+    assert_eq!(count(set().target("b")), 0);
+    assert_eq!(count(length().target("b")), 1);
+    assert_eq!(count(length().target("a")), 0);
+}
