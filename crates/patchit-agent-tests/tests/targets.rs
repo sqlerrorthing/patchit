@@ -27,8 +27,11 @@ const EXPECTED: &[&str] = &[
     "Locals = 409 23 [4 s 2 8 3][one][two]",
     "LocalWrong = 6",
     "Debug = 1045",
+    "Creates = a-1 [[in]31]33 (one)two2 null b6v caught",
+    "CtorCall = super",
+    "Dynamic = hp_3/90;hp_2/90;hp_1/90; 7b 8,bb c? a11. <11><21><21> r t R ",
     "Loaders = 1020:true:11:35 2040:true:21:35",
-    "Report = 7 t/Shared t/Mispelled,t/NeverLoaded",
+    "Report = 8 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 
 /// Mixins that must be refused, with part of the reason.
@@ -42,6 +45,7 @@ const REFUSED: &[(&str, &str)] = &[
         "ArgsWrongMixin",
         "returns 1 argument(s), but the call takes 2",
     ),
+    ("CtorCallMixin", "redirect cannot"),
     ("LocalWrongMixin", "0 candidates"),
 ];
 

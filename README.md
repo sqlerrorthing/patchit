@@ -153,8 +153,9 @@ patched bytes out, plus extra classes to define and native methods to bind.
 
 Injection points and injectors are open traits. Built in: points `HEAD`,
 `CTOR_HEAD`, `RETURN`, `TAIL`, `INVOKE`, `INVOKE_ASSIGN`, `FIELD`, `NEW`
-(by class or by constructor, `Lcom/x/Foo;<init>(I)V`), `CONSTANT`, `LOAD`,
-`STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
+(by class or by constructor, `Lcom/x/Foo;<init>(I)V`), `INVOKEDYNAMIC`,
+`LAMBDA` (creation of lambdas and method references), `CONCAT` (string
+concatenation, Java 9+), `CONSTANT`, `LOAD`, `STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
 (`BEFORE`/`AFTER`/`BY`); injectors `Inject` (with Mixin-style
 `CallbackInfo`/`CallbackInfoReturnable`), `ModifyReturnValue`, `Redirect`,
 `ModifyVariable`, `ModifyConstant`, `ModifyArg`, `ModifyArgs`, `Overwrite`, and the
@@ -257,6 +258,14 @@ impl GameMixin {
     fn helper(env: &mut Env, recv: Game, x: i32, original: Operation<i32>) -> patchit::Result<i32> {
         Ok(original.call(env, (recv, x))? + 5)
     }
+
+    // `new` works too: the constructor's arguments in, the object out
+    #[redirect(method = "spawn", at = new("com/example/Mob"))]
+    fn spawn(env: &mut Env, hp: i32) -> patchit::Result<Mob> { Ok(Mob::new(env, hp * 2)?) }
+
+    // "hp: " + hp + "/" + max: the parts that are not constants
+    #[modify_args(method = "status", at = concat)]
+    fn status(hp: i32, max: i32) -> (i32, i32) { (hp.max(0), max) }
 
     // the value of an expression: a call, a field read, a constant, `new`
     #[modify_expression_value(method = "bonus", at = invoke("Lcom/example/Game;helper(I)I", ordinal = 1))]
@@ -463,7 +472,7 @@ descriptors are the runtime ones:
 and sets `PATCHIT_MAPPINGS` for the crate, so the macros rewrite their
 attributes while it compiles:
 
-* `at = invoke("Lnet/demo/Player;getHealth()I")`, `field(..)`, `new(..)`,
+* `at = invoke("Lnet/demo/Player;getHealth()I")`, `field(..)`, `new(..)`, `lambda(..)`,
   `target = ".."`, `constant(class = ..)`, `#[mixin(target = "net/demo/Game")]`
   and descriptors in `method = "name(..)"` are remapped by the macro;
 * `method = "tick"` is resolved in a `const` block against the member tables

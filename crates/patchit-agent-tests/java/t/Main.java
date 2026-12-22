@@ -8,7 +8,8 @@ public class Main {
     static final String[] CASES = {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
-        "Vars", "Args", "Locals", "LocalWrong", "Debug", "Loaders", "Report",
+        "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
+        "Dynamic", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -170,6 +171,72 @@ class Arrays_ {
             + " " + callJoin()
             + " " + Arrays.deepToString(grid())
             + " " + Arrays.toString(early());
+    }
+}
+
+class Made {
+    final String s;
+    Made(int a, String b) { s = b + a; }
+    Made(String s) { this.s = s; }
+    static String text(Made m) { return m == null ? "null" : m.s; }
+}
+
+/** Creation of objects. */
+class Creates {
+    static String redirected(int x) { return new Made(x, "a").s; }
+    /** One object made for the other's arguments, with a branch in them. */
+    String nested(int x) {
+        try {
+            return new Made(x, new Made(x > 0 ? 1 : 2, "in").s).s;
+        } catch (IllegalStateException e) {
+            return e.getMessage();
+        }
+    }
+    static String byCall() { return new Made("one").s + new Made(2, "two").s; }
+    static String replaced() { return Made.text(new Made("x")); }
+    static String both() { return new Made(1, "b").s; }
+    static String thrown() {
+        try {
+            return new String(new char[1], 5, 5);
+        } catch (IndexOutOfBoundsException e) {
+            return "caught";
+        }
+    }
+    static String run() {
+        return redirected(1) + " " + new Creates().nested(3) + " " + byCall() + " " + replaced()
+            + " " + both() + " " + thrown();
+    }
+}
+
+/** A {@code super(..)} call cannot be redirected. */
+class CtorCall extends Made {
+    CtorCall() { super("super"); }
+    static String run() { return new CtorCall().s; }
+}
+
+/** {@code invokedynamic}: string concatenation, lambdas, method references. */
+class Dynamic {
+    String log = "";
+    static String concat(int hp, long max) { return "hp " + hp + "/" + max; }
+    static String arg(int a, String b) { return a + b; }
+    static String args(int a, String b) { return a + "," + b; }
+    static String redirected(char c) { return c + "!"; }
+    static String second(int a) { String s = "a" + a; return s + a; }
+    void lambda(int k) { Runnable r = () -> log += "<" + k + ">"; r.run(); r.run(); }
+    static String ref(String s) {
+        java.util.function.Supplier<String> t = s::trim, u = s::toUpperCase;
+        return t.get() + u.get();
+    }
+    static String loop() {
+        String all = "";
+        for (int i = 0; i < 3; i++) all = concat(i, 9) + ";" + all;
+        return all.replace(' ', '_');
+    }
+    static String run() {
+        Dynamic d = new Dynamic();
+        d.lambda(1);
+        return loop() + " " + arg(1, "b") + " " + args(1, "b") + " " + redirected('c') + " "
+            + second(1) + " " + d.log + " " + ref(" r ");
     }
 }
 

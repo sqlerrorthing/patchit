@@ -12,6 +12,7 @@ use super::operand::expression;
 /// | Point | Value type `T` |
 /// |-------|----------------|
 /// | a call of a non-void method ([`At::invoke`](crate::At::invoke)) | its return type |
+/// | an `invokedynamic` ([`At::concat`](crate::At::concat), [`At::lambda`](crate::At::lambda)) | its return type |
 /// | a field read (`getfield`/`getstatic`) | the field type |
 /// | a constant ([`At::constant`](crate::At::constant)) | as for [`ModifyConstant`](super::ModifyConstant) |
 /// | `new` ([`At::new_instance`](crate::At::new_instance)) | the new object, after its constructor ran |

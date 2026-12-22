@@ -2,18 +2,18 @@
 //! MixinExtras-style injectors.
 
 use patchit_classfile::descriptor::method_types;
-use patchit_classfile::{Code, Insn, Opcode};
+use patchit_classfile::{Code, CodeBuilder, Insn, Opcode};
 
 use crate::error::{ErrorKind, Result};
-use crate::injector::InjectContext;
+use crate::injector::{InjectContext, InsnHandle};
 use crate::point::ConstValue;
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// A method call or field access: its operands (receiver first, if any)
-/// and its result (`V` for none).
+/// A method call, field access or `invokedynamic`: its operands (receiver
+/// first, if any) and its result (`V` for none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Operation {
     pub operands: Vec<String>,
@@ -24,7 +24,7 @@ pub(crate) struct Operation {
 }
 
 /// The operation `insn` performs, if it is a call (but not of a
-/// constructor) or a field access.
+/// constructor), a field access or an `invokedynamic`.
 pub(crate) fn operation(insn: &Insn<'_>) -> Option<Operation> {
     match insn {
         Insn::Method {
@@ -69,8 +69,90 @@ pub(crate) fn operation(insn: &Insn<'_>) -> Option<Operation> {
                 has_receiver,
             })
         }
+        Insn::InvokeDynamic { desc, .. } => {
+            let d = desc.to_string();
+            let (params, ret) = method_types(d.as_bytes()).ok()?;
+            Some(Operation {
+                operands: params.into_iter().map(s).collect(),
+                result: s(ret),
+                has_receiver: false,
+            })
+        }
         _ => None,
     }
+}
+
+/// The instructions that create an object: `new`, its `dup` and the
+/// constructor call. `index` is that of the `new` or of the call. `None` if
+/// the code there does something else, e.g. calls `super(..)`.
+fn creation(code: &Code<'_>, index: usize) -> Option<[usize; 3]> {
+    let new = match code.insns.get(index)? {
+        Insn::Type(Opcode::New, _) => index,
+        Insn::Method { name, .. } if *name == "<init>" => (0..index).rev().find(|&i| {
+            matches!(code.insns[i], Insn::Type(Opcode::New, _))
+                && constructor_call(code, i) == Some(index)
+        })?,
+        _ => return None,
+    };
+    let (dup, _) = code
+        .real_insns()
+        .find(|(i, _)| *i > new)
+        .filter(|(_, i)| matches!(i, Insn::Simple(Opcode::Dup)))?;
+    Some([new, dup, constructor_call(code, new)?])
+}
+
+/// The operation at `h` that a handler can take the place of, and the
+/// instruction that performs it (the constructor call for an object
+/// creation, whose operands are the constructor's and whose result is the
+/// object).
+pub(crate) fn replaceable<'a>(
+    cx: &InjectContext<'_, 'a>,
+    injector: &str,
+    h: InsnHandle,
+) -> Result<(Operation, Insn<'a>)> {
+    let code = cx.code();
+    let found = match creation(code, cx.index(h)) {
+        Some([_, _, init]) => match &code.insns[init] {
+            i @ Insn::Method { owner, desc, .. } => {
+                let d = desc.to_string();
+                let (params, _) = method_types(d.as_bytes())?;
+                let op = Operation {
+                    operands: params.into_iter().map(s).collect(),
+                    result: format!("L{owner};"),
+                    has_receiver: false,
+                };
+                Some((op, i.clone()))
+            }
+            _ => None,
+        },
+        None => cx.insn(h).and_then(|i| Some((operation(i)?, i.clone()))),
+    };
+    found.ok_or_else(|| {
+        ErrorKind::UnsupportedTarget {
+            injector: injector.into(),
+            insn: format!("{:?}", cx.insn(h)),
+        }
+        .into()
+    })
+}
+
+/// Removes the operation [`replaceable`] found at `h`. The builder is where
+/// its operands are on the stack.
+pub(crate) fn replace<'c, 'a>(
+    cx: &'c mut InjectContext<'_, 'a>,
+    h: InsnHandle,
+) -> Result<CodeBuilder<'c, 'a>> {
+    let Some([new, dup, init]) = creation(cx.code(), cx.index(h)) else {
+        return cx.replace(h);
+    };
+    // Later instructions first: anchors move what follows them.
+    let init = cx.handle_at(init);
+    cx.code_mut().insns.remove(dup);
+    let new = cx.handle_at(new);
+    // Other injections at the `new` must not take the instruction after it
+    // for their target.
+    cx.replace(new)?.emit(Insn::Simple(Opcode::Nop));
+    cx.replace(init)
 }
 
 /// The type of the value an instruction pushes, and the index of the

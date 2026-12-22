@@ -76,7 +76,9 @@ impl Injector for ModifyArgs {
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
             let desc = match cx.insn(h) {
-                Some(Insn::Method { desc, .. }) => desc.to_string(),
+                Some(Insn::Method { desc, .. } | Insn::InvokeDynamic { desc, .. }) => {
+                    desc.to_string()
+                }
                 other => {
                     return Err(ErrorKind::UnsupportedTarget {
                         injector: self.name().into(),

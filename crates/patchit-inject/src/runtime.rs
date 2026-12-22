@@ -26,12 +26,14 @@
 //! }
 //! public final class Operation {           // for WrapOperation
 //!     public static Operation of(MethodHandle original);
+//!     public static CallSite bootstrap(Lookup lookup, String name, MethodType type,
+//!         MethodHandle bootstrap, String origName, MethodType origType, Object... args);
 //!     public Object call(Object[] operands) throws Throwable; // boxed; null for void
 //!     public MethodHandle getHandle();
 //! }
 //! ```
 
-use patchit_classfile::{AccessFlags as A, ClassBuilder, Hierarchy, java_version};
+use patchit_classfile::{AccessFlags as A, ClassBuilder, Constant, Hierarchy, java_version};
 
 use crate::transformer::GeneratedClass;
 
@@ -41,6 +43,15 @@ pub const CALLBACK_INFO: &str = "patchit/runtime/CallbackInfo";
 pub const CALLBACK_INFO_RETURNABLE: &str = "patchit/runtime/CallbackInfoReturnable";
 /// Internal name of `Operation` (see [`WrapOperation`](crate::injectors::WrapOperation)).
 pub const OPERATION: &str = "patchit/runtime/Operation";
+
+/// Descriptor of `Operation.bootstrap`, the bootstrap method of the
+/// `invokedynamic` that yields the `Operation` of another `invokedynamic`:
+/// its static arguments are the original bootstrap method, name, type and
+/// static arguments.
+pub(crate) const OPERATION_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;\
+    Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;\
+    Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)\
+    Ljava/lang/invoke/CallSite;";
 
 const STRING: &str = "Ljava/lang/String;";
 const OBJECT: &str = "Ljava/lang/Object;";
@@ -188,6 +199,64 @@ fn operation() -> Vec<u8> {
                     .dup()
                     .aload(0)
                     .invokespecial(op, "<init>", "(Ljava/lang/invoke/MethodHandle;)V")
+                    .areturn();
+            },
+        )
+        // Object[] all = {lookup, origName, origType, args...};
+        // CallSite site = (CallSite) bootstrap.invokeWithArguments(all);
+        // return new ConstantCallSite(constant(Operation.class, of(site.dynamicInvoker())));
+        .method(
+            A::PUBLIC | A::STATIC | A::VARARGS,
+            "bootstrap",
+            OPERATION_BOOTSTRAP,
+            |c| {
+                c.aload(6).arraylength().iconst(3).iadd();
+                c.anewarray("java/lang/Object").astore(7);
+                for (i, var) in [0, 4, 5].into_iter().enumerate() {
+                    c.aload(7).iconst(i as i32).aload(var).aastore();
+                }
+                c.aload(6)
+                    .iconst(0)
+                    .aload(7)
+                    .iconst(3)
+                    .aload(6)
+                    .arraylength()
+                    .invokestatic(
+                        "java/lang/System",
+                        "arraycopy",
+                        "(Ljava/lang/Object;ILjava/lang/Object;II)V",
+                    )
+                    .new_("java/lang/invoke/ConstantCallSite")
+                    .dup()
+                    .ldc(Constant::Class(op.into()))
+                    .aload(3)
+                    .aload(7)
+                    .invokevirtual(
+                        "java/lang/invoke/MethodHandle",
+                        "invokeWithArguments",
+                        "([Ljava/lang/Object;)Ljava/lang/Object;",
+                    )
+                    .checkcast("java/lang/invoke/CallSite")
+                    .invokevirtual(
+                        "java/lang/invoke/CallSite",
+                        "dynamicInvoker",
+                        "()Ljava/lang/invoke/MethodHandle;",
+                    )
+                    .invokestatic(
+                        op,
+                        "of",
+                        "(Ljava/lang/invoke/MethodHandle;)Lpatchit/runtime/Operation;",
+                    )
+                    .invokestatic(
+                        "java/lang/invoke/MethodHandles",
+                        "constant",
+                        "(Ljava/lang/Class;Ljava/lang/Object;)Ljava/lang/invoke/MethodHandle;",
+                    )
+                    .invokespecial(
+                        "java/lang/invoke/ConstantCallSite",
+                        "<init>",
+                        "(Ljava/lang/invoke/MethodHandle;)V",
+                    )
                     .areturn();
             },
         )

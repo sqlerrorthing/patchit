@@ -205,6 +205,28 @@ impl At {
         At::new(New::default())
     }
 
+    /// `invokedynamic` instructions by name and type; the owner is the class
+    /// of the bootstrap method. See [`InvokeDynamic`].
+    pub fn invokedynamic(target: &str) -> Result<Self> {
+        Ok(At::new(InvokeDynamic {
+            target: MemberRef::parse(target)?,
+        }))
+    }
+
+    /// Where lambdas and method references for this functional interface
+    /// (internal name) are created, e.g. `lambda("java/lang/Runnable")`.
+    pub fn lambda(interface: &str) -> Self {
+        At::new(Lambda {
+            interface: Some(interface.replace('.', "/")),
+            method: None,
+        })
+    }
+
+    /// String concatenations (`a + b`) compiled for Java 9 or later.
+    pub fn concat() -> Self {
+        At::new(Concat)
+    }
+
     /// Instructions that push the constant, whatever their encoding:
     /// `constant(42)`, `constant("hello")`, `constant(1.5f32)`
     /// (Mixin's `CONSTANT`).
@@ -543,6 +565,99 @@ impl InjectionPoint for New {
                 out.push(n);
             }
         }
+        Ok(())
+    }
+}
+
+/// `invokedynamic` instructions whose name and type match; the owner, if
+/// given, is the class of the bootstrap method. [`Lambda`] and [`Concat`]
+/// find what `javac` uses them for.
+#[derive(Debug, Clone, Default)]
+pub struct InvokeDynamic {
+    pub target: MemberRef,
+}
+
+impl InjectionPoint for InvokeDynamic {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        for (n, insn) in cx.code.real_insns() {
+            if let Insn::InvokeDynamic {
+                name,
+                desc,
+                bootstrap,
+                ..
+            } = insn
+            {
+                if self.target.matches(&bootstrap.owner, name, desc) {
+                    out.push(n);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Creation of lambdas and method references: the `invokedynamic` that
+/// takes the captured values and gives the function object.
+///
+/// The body of a lambda is a method of the class (`lambda$tick$0`), to be
+/// patched like any other.
+#[derive(Debug, Clone, Default)]
+pub struct Lambda {
+    /// Internal name of the functional interface.
+    pub interface: Option<String>,
+    /// The method the function object calls: the referenced method of
+    /// `Foo::bar`, or the one with the body of the lambda.
+    pub method: Option<MemberRef>,
+}
+
+impl InjectionPoint for Lambda {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        for (n, insn) in cx.code.real_insns() {
+            let Insn::InvokeDynamic {
+                desc,
+                bootstrap,
+                args,
+                ..
+            } = insn
+            else {
+                continue;
+            };
+            if bootstrap.owner != "java/lang/invoke/LambdaMetafactory" {
+                continue;
+            }
+            let interface = self
+                .interface
+                .as_ref()
+                .is_none_or(|i| desc.to_string().ends_with(&format!(")L{i};")));
+            // (erased type, implementation, type, ..)
+            let method = self.method.as_ref().is_none_or(|m| {
+                matches!(args.get(1), Some(Constant::MethodHandle(h))
+                    if m.matches(&h.owner, &h.name, &h.desc))
+            });
+            if interface && method {
+                out.push(n);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// String concatenations (`"hp: " + hp`) in classes compiled for Java 9 or
+/// later. The operands are the parts that are not constants. Older classes
+/// call `StringBuilder.append`, and so does `javac -XDstringConcat=inline`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Concat;
+
+impl InjectionPoint for Concat {
+    fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
+        out.extend(cx.code.real_insns().filter_map(|(n, insn)| match insn {
+            Insn::InvokeDynamic { bootstrap, .. }
+                if bootstrap.owner == "java/lang/invoke/StringConcatFactory" =>
+            {
+                Some(n)
+            }
+            _ => None,
+        }));
         Ok(())
     }
 }

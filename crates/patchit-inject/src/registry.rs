@@ -119,6 +119,15 @@ impl AtSpec {
     }
 }
 
+/// The internal name in `com.x.Foo`, `com/x/Foo` or `Lcom/x/Foo;`.
+fn class_of(t: &str) -> String {
+    let t = t
+        .strip_prefix('L')
+        .and_then(|t| t.strip_suffix(';'))
+        .unwrap_or(t);
+    t.replace('.', "/")
+}
+
 /// Builds an injection point from its spec.
 pub type PointFactory = dyn Fn(&AtSpec) -> Result<Arc<dyn InjectionPoint>> + Send + Sync;
 
@@ -147,6 +156,8 @@ impl PointRegistry {
     /// A registry with the built-in points: `HEAD`, `CTOR_HEAD`, `RETURN`,
     /// `TAIL`, `INVOKE`, `INVOKE_ASSIGN`, `FIELD`, `NEW` (target: a class,
     /// or a constructor `Lcom/x/Foo;<init>(I)V`; or arg `class`),
+    /// `INVOKEDYNAMIC` (target optional), `LAMBDA` (target: the functional
+    /// interface; arg `method`: what it calls), `CONCAT`,
     /// `CONSTANT`, `LOAD`, `STORE` (args `index`, `type`), `JUMP` and
     /// `OPCODE`.
     pub fn with_builtins() -> Self {
@@ -174,13 +185,6 @@ impl PointRegistry {
             }))
         });
         r.register("NEW", |s| {
-            let class_of = |t: &str| {
-                let t = t
-                    .strip_prefix('L')
-                    .and_then(|t| t.strip_suffix(';'))
-                    .unwrap_or(t);
-                t.replace('.', "/")
-            };
             let (class, desc) = match s
                 .target
                 .as_deref()
@@ -200,6 +204,24 @@ impl PointRegistry {
             };
             Ok(Arc::new(New { class, desc }))
         });
+        r.register("INVOKEDYNAMIC", |s| {
+            let target = match s.target {
+                Some(_) => s.member()?,
+                None => MemberRef::any(),
+            };
+            Ok(Arc::new(InvokeDynamic { target }))
+        });
+        r.register("LAMBDA", |s| {
+            Ok(Arc::new(Lambda {
+                interface: s.target.as_deref().map(class_of),
+                method: s
+                    .args
+                    .get("method")
+                    .map(|m| MemberRef::parse(m))
+                    .transpose()?,
+            }))
+        });
+        r.register("CONCAT", |_| Ok(Arc::new(Concat)));
         r.register("CONSTANT", |s| {
             let v = if let Some(v) = s.parsed_arg::<i32>("intValue")? {
                 ConstValue::Int(v)

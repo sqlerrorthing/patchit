@@ -476,7 +476,7 @@ fn cancelling_a_value_method_needs_callback_info() {
 #[test]
 fn registry_knows_new_points() {
     let reg = PointRegistry::with_builtins();
-    for name in ["CTOR_HEAD", "LOAD", "STORE"] {
+    for name in ["CTOR_HEAD", "LOAD", "STORE", "INVOKEDYNAMIC", "CONCAT"] {
         assert!(reg.contains(name), "{name}");
     }
     let out = transform_v(
@@ -488,4 +488,60 @@ fn registry_knows_new_points() {
     )
     .unwrap();
     assert_eq!(out.applied[0].points, 1);
+}
+
+/// `invokedynamic` points tell bootstrap methods, interfaces and the
+/// methods behind function objects apart.
+#[test]
+fn invokedynamic_points() {
+    use patchit_classfile::{Constant, Handle, HandleKind};
+    let handle = |owner: &'static str, name: &'static str, desc: &'static str| Handle {
+        kind: HandleKind::InvokeStatic,
+        owner: owner.into(),
+        name: name.into(),
+        desc: desc.into(),
+        interface: false,
+    };
+    let h = Hierarchy::new();
+    let class = ClassBuilder::new("demo/Dyn")
+        .method(A::STATIC, "m", "()V", |c| {
+            for (interface, method) in [("A", "one"), ("A", "two"), ("B", "one")] {
+                let meta = handle("java/lang/invoke/LambdaMetafactory", "metafactory", "()V");
+                let args = vec![
+                    Constant::MethodType("()V".into()),
+                    Constant::MethodHandle(handle("demo/Dyn", method, "()V")),
+                    Constant::MethodType("()V".into()),
+                ];
+                c.invokedynamic("run", format!("()Lx/{interface};"), meta, args)
+                    .pop();
+            }
+            let concat = handle("java/lang/invoke/StringConcatFactory", "makeConcat", "()V");
+            c.iconst(1)
+                .invokedynamic("makeConcat", "(I)Ljava/lang/String;", concat, vec![])
+                .pop()
+                .return_();
+        })
+        .to_bytes(&h)
+        .unwrap();
+    let node = patchit_classfile::ClassNode::parse(&class).unwrap();
+    let method = node.methods.iter().find(|m| m.name == "m").unwrap();
+    let cx = PointContext {
+        class: &node,
+        method,
+        code: method.code.as_ref().unwrap(),
+    };
+    let reg = PointRegistry::with_builtins();
+    let count = |spec: AtSpec| reg.resolve(&spec).unwrap().resolve(&cx).unwrap().len();
+    let dynamic = || AtSpec::new("INVOKEDYNAMIC");
+    let lambda = || AtSpec::new("LAMBDA");
+    assert_eq!(count(dynamic()), 4);
+    assert_eq!(count(dynamic().target("run")), 3);
+    assert_eq!(count(dynamic().target("run()Lx/B;")), 1);
+    let factory = "Ljava/lang/invoke/StringConcatFactory;*";
+    assert_eq!(count(dynamic().target(factory)), 1);
+    assert_eq!(count(lambda()), 3);
+    assert_eq!(count(lambda().target("x.A")), 2);
+    assert_eq!(count(lambda().arg("method", "Ldemo/Dyn;one")), 2);
+    assert_eq!(count(lambda().target("Lx/A;").arg("method", "one")), 1);
+    assert_eq!(count(AtSpec::new("CONCAT")), 1);
 }

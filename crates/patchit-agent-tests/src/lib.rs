@@ -393,6 +393,154 @@ impl DebugMixin {
 }
 
 patchit::java_class! {
+    pub Made => t.Made,
+    constructors { fn new(s: JString) },
+    fields { s: JString },
+}
+patchit::java_class! { pub Creates => t.Creates }
+patchit::java_class! { pub Dynamic => t.Dynamic }
+patchit::java_class! { pub Runnable => java.lang.Runnable, methods { fn run() } }
+patchit::java_class! { pub Supplier => java.util.function.Supplier }
+
+#[mixin(target = Creates)]
+struct CreatesMixin;
+
+#[mixin_impl]
+impl CreatesMixin {
+    /// Another constructor instead of the original one.
+    #[redirect(method = "redirected", at = new("t/Made"))]
+    fn redirected(env: &mut Env, a: i32, b: JString) -> Result<Made> {
+        let s = env.new_string(format!("{b}-{a}"))?;
+        Ok(Made::new(env, &s)?)
+    }
+
+    /// Both objects; the outer one gets what the inner one became.
+    #[wrap_operation(method = "nested", at = new("t/Made"))]
+    fn nested(
+        &self,
+        env: &mut Env,
+        a: i32,
+        b: JString,
+        original: Operation<Made>,
+        #[local] x: i32,
+    ) -> Result<Made> {
+        assert!(!self.is_null());
+        let b = env.new_string(format!("[{b}]"))?;
+        Ok(original.call(env, (a + x * 10, b))?)
+    }
+
+    /// By the constructor call, one of the two.
+    #[wrap_operation(method = "byCall", at = invoke("Lt/Made;<init>(Ljava/lang/String;)V"))]
+    fn by_call(env: &mut Env, s: JString, original: Operation<Made>) -> Result<Made> {
+        let made = original.call(env, (s,))?;
+        let s = made.s(env)?;
+        let s = env.new_string(format!("({s})"))?;
+        Ok(original.call(env, (s,))?)
+    }
+
+    /// `null` instead of an object.
+    #[redirect(method = "replaced", at = new("Lt/Made;<init>(Ljava/lang/String;)V"))]
+    fn replaced(_s: JString) -> Made {
+        Made::null()
+    }
+
+    /// Next to other injectors of the same creation.
+    #[modify_expression_value(method = "both", at = new("t/Made"))]
+    fn both_value(env: &mut Env, original: Made) -> Result<Made> {
+        let s = original.s(env)?;
+        let s = env.new_string(format!("{s}v"))?;
+        Ok(Made::new(env, &s)?)
+    }
+
+    #[modify_arg(method = "both", at = invoke("Lt/Made;<init>"), index = 0)]
+    fn both_arg(a: i32) -> i32 {
+        a * 5
+    }
+
+    #[wrap_operation(method = "both", at = new("t/Made"))]
+    fn both_wrap(env: &mut Env, a: i32, b: JString, original: Operation<Made>) -> Result<Made> {
+        Ok(original.call(env, (a + 1, b))?)
+    }
+
+    /// An exception of the constructor passes through.
+    #[wrap_operation(method = "thrown", at = new("java/lang/String"))]
+    fn thrown(
+        env: &mut Env,
+        chars: JCharArray,
+        offset: i32,
+        count: i32,
+        original: Operation<JString>,
+    ) -> Result<JString> {
+        Ok(original.call(env, (chars, offset, count))?)
+    }
+}
+
+#[mixin(target = "t/CtorCall")]
+struct CtorCallMixin;
+
+#[mixin_impl]
+impl CtorCallMixin {
+    #[redirect(method = "<init>", at = invoke("Lt/Made;<init>"))]
+    fn init(s: JString) -> JString {
+        s
+    }
+}
+
+#[mixin(target = Dynamic)]
+struct DynamicMixin;
+
+#[mixin_impl]
+impl DynamicMixin {
+    /// The operands are the parts that are not constants.
+    #[wrap_operation(method = "concat", at = concat)]
+    fn concat(env: &mut Env, hp: i32, max: i64, original: Operation<JString>) -> Result<JString> {
+        Ok(original.call(env, (hp + 1, max * 10))?)
+    }
+
+    #[modify_arg(method = "arg", at = concat, index = 0)]
+    fn arg(a: i32) -> i32 {
+        a + 6
+    }
+
+    #[modify_args(method = "args", at = concat)]
+    fn args(env: &mut Env, a: i32, b: JString) -> Result<(i32, JString)> {
+        Ok((a + 7, env.new_string(format!("{b}{b}"))?))
+    }
+
+    #[redirect(method = "redirected", at = invokedynamic("makeConcatWithConstants(C)"))]
+    fn redirected(env: &mut Env, c: u16) -> Result<JString> {
+        Ok(env.new_string(format!("{}?", char::from(c as u8)))?)
+    }
+
+    #[modify_expression_value(method = "second", at = concat(ordinal = 1))]
+    fn second(env: &mut Env, original: JString) -> Result<JString> {
+        Ok(env.new_string(format!("{original}."))?)
+    }
+
+    /// The values the lambda captures, then the lambda itself.
+    #[wrap_operation(method = "lambda", at = lambda("java/lang/Runnable"))]
+    fn lambda(
+        env: &mut Env,
+        owner: Dynamic,
+        k: i32,
+        original: Operation<Runnable>,
+    ) -> Result<Runnable> {
+        original.call(env, (&owner, k + 10))?.run(env)?;
+        Ok(original.call(env, (&owner, k + 20))?)
+    }
+
+    /// Only the reference to `trim`.
+    #[modify_arg(
+        method = "ref",
+        at = lambda("java/util/function/Supplier", method = "Ljava/lang/String;trim"),
+        index = 0
+    )]
+    fn trim(env: &mut Env, s: JString) -> Result<JString> {
+        Ok(env.new_string(format!("{s}t "))?)
+    }
+}
+
+patchit::java_class! {
     pub Twice => t.Twice,
     constructors { fn new(hp: jint) },
     methods { fn twice() -> jint },
