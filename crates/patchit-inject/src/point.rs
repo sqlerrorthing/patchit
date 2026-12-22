@@ -17,10 +17,12 @@ use std::sync::Arc;
 
 use patchit_classfile::hierarchy::{ClassInfo, from_fn as hierarchy_fn};
 use patchit_classfile::{
-    ClassNode, Code, Constant, Insn, JStr, MethodNode, Opcode, SlotTypes, VType,
+    ClassHierarchy, ClassNode, Code, Constant, Insn, JStr, MethodNode, Opcode, SlotTypes, VType,
 };
 
+use crate::concat;
 use crate::error::{ErrorKind, Result};
+use crate::injector::{InjectContext, InsnHandle};
 use crate::member::MemberRef;
 
 /// What a point sees while searching: the class, the method and its code.
@@ -45,11 +47,25 @@ pub struct PointContext<'c, 'a> {
 /// anywhere.
 pub trait InjectionPoint: fmt::Debug + Send + Sync {
     fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()>;
+
+    /// Called for each point found, before any code is injected, if the
+    /// injector [takes operands](crate::Injector::takes_operands). A point
+    /// that stands for an operation of several instructions turns it into
+    /// one that takes all operands here. It must leave alone targets it did
+    /// not find.
+    fn make_operation(&self, cx: &mut InjectContext<'_, '_>, target: InsnHandle) -> Result<()> {
+        let _ = (cx, target);
+        Ok(())
+    }
 }
 
 impl<T: InjectionPoint + ?Sized> InjectionPoint for Arc<T> {
     fn find(&self, cx: &PointContext<'_, '_>, out: &mut Vec<usize>) -> Result<()> {
         (**self).find(cx, out)
+    }
+
+    fn make_operation(&self, cx: &mut InjectContext<'_, '_>, target: InsnHandle) -> Result<()> {
+        (**self).make_operation(cx, target)
     }
 }
 
@@ -235,7 +251,7 @@ impl At {
         })
     }
 
-    /// String concatenations (`a + b`) compiled for Java 9 or later.
+    /// String concatenations (`a + b`), see [`Concat`].
     pub fn concat() -> Self {
         At::new(Concat)
     }
@@ -613,6 +629,17 @@ impl ArrayAccess {
     }
 }
 
+/// For analyses that do not depend on the types of objects: every class
+/// extends `Object`.
+pub(crate) fn any_class() -> impl ClassHierarchy {
+    hierarchy_fn(|_| {
+        Some(ClassInfo {
+            super_name: Some("java/lang/Object".into()),
+            is_interface: false,
+        })
+    })
+}
+
 /// Class that stands for the elements of the arrays of the field looked for.
 const FROM_FIELD: &str = "patchit/$FromField";
 
@@ -656,14 +683,8 @@ impl InjectionPoint for ArrayAccess {
                 labels.push(l);
             }
             labels.reverse();
-            // Only arrays matter, so any other type may count as `Object`.
-            let any = hierarchy_fn(|_| {
-                Some(ClassInfo {
-                    super_name: Some("java/lang/Object".into()),
-                    is_interface: false,
-                })
-            });
-            let types = m.types_at(&labels, &cx.class.name, &any)?;
+            // Only arrays matter.
+            let types = m.types_at(&labels, &cx.class.name, &any_class())?;
             Ok(found
                 .iter()
                 .zip(types)
@@ -797,9 +818,16 @@ impl InjectionPoint for Lambda {
     }
 }
 
-/// String concatenations (`"hp: " + hp`) in classes compiled for Java 9 or
-/// later. The operands are the parts that are not constants. Older classes
-/// call `StringBuilder.append`, and so does `javac -XDstringConcat=inline`.
+/// String concatenations (`"hp: " + hp`). The operands are the parts that
+/// are not constants.
+///
+/// In classes compiled for Java 9 or later it is an `invokedynamic`. In
+/// older ones it is a chain `new StringBuilder().append(..)...toString()`
+/// (so one written by hand counts too), and the target is the `toString`.
+/// For an injector that [takes operands](crate::Injector::takes_operands),
+/// the chain is first made one call that takes them all. Their types are
+/// those of the `append` methods: `Object` for all objects but strings, and
+/// `int` for `byte` and `short`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Concat;
 
@@ -811,9 +839,19 @@ impl InjectionPoint for Concat {
             {
                 Some(n)
             }
-            _ => None,
+            _ => concat::is_merged(insn).then_some(n),
         }));
+        out.extend(
+            concat::chains(cx.class, cx.method, cx.code)?
+                .iter()
+                .map(|c| c.end),
+        );
+        out.sort_unstable();
         Ok(())
+    }
+
+    fn make_operation(&self, cx: &mut InjectContext<'_, '_>, target: InsnHandle) -> Result<()> {
+        concat::merge(cx, target)
     }
 }
 

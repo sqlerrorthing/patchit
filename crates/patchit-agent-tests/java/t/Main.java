@@ -9,7 +9,7 @@ public class Main {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
         "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
-        "Dynamic", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
+        "Dynamic", "Old", "OldInterface_", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -238,6 +238,10 @@ class Dynamic {
         return loop() + " " + arg(1, "b") + " " + args(1, "b") + " " + redirected('c') + " "
             + second(1) + " " + d.log + " " + ref(" r ");
     }
+}
+
+class OldInterface_ {
+    static String run() { return OldInterface.concat(1); }
 }
 
 /** Locals that handlers change. */

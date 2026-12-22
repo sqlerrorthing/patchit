@@ -444,7 +444,12 @@ impl CreatesMixin {
         Made::null()
     }
 
-    /// Next to other injectors of the same creation.
+    /// Next to other injectors of the same creation, in any order.
+    #[wrap_operation(method = "both", at = new("t/Made"))]
+    fn both_wrap(env: &mut Env, a: i32, b: JString, original: Operation<Made>) -> Result<Made> {
+        Ok(original.call(env, (a + 1, b))?)
+    }
+
     #[modify_expression_value(method = "both", at = new("t/Made"))]
     fn both_value(env: &mut Env, original: Made) -> Result<Made> {
         let s = original.s(env)?;
@@ -455,11 +460,6 @@ impl CreatesMixin {
     #[modify_arg(method = "both", at = invoke("Lt/Made;<init>"), index = 0)]
     fn both_arg(a: i32) -> i32 {
         a * 5
-    }
-
-    #[wrap_operation(method = "both", at = new("t/Made"))]
-    fn both_wrap(env: &mut Env, a: i32, b: JString, original: Operation<Made>) -> Result<Made> {
-        Ok(original.call(env, (a + 1, b))?)
     }
 
     /// An exception of the constructor passes through.
@@ -537,6 +537,130 @@ impl DynamicMixin {
     )]
     fn trim(env: &mut Env, s: JString) -> Result<JString> {
         Ok(env.new_string(format!("{s}t "))?)
+    }
+}
+
+patchit::java_class! { pub Old => t.Old }
+
+#[mixin(target = Old)]
+struct OldMixin;
+
+#[mixin_impl]
+impl OldMixin {
+    /// The same as for a newer class.
+    #[wrap_operation(method = "concat", at = concat)]
+    fn concat(env: &mut Env, hp: i32, max: i64, original: Operation<JString>) -> Result<JString> {
+        Ok(original.call(env, (hp + 1, max * 10))?)
+    }
+
+    #[modify_args(method = "types", at = concat)]
+    #[allow(clippy::too_many_arguments)]
+    fn types(
+        env: &mut Env,
+        b: i32,
+        c: u16,
+        z: bool,
+        f: f32,
+        d: f64,
+        o: JObject,
+        s: JString,
+    ) -> Result<(i32, u16, bool, f32, f64, JObject, JString)> {
+        let s = env.new_string(format!("{s}!"))?;
+        Ok((b + 100, c, !z, f, d, o, s))
+    }
+
+    /// Parts with jumps in them.
+    #[modify_arg(method = "branch", at = concat, index = 0)]
+    fn branch(env: &mut Env, s: JString) -> Result<JString> {
+        Ok(env.new_string(format!("{}!", s.to_string().to_uppercase()))?)
+    }
+
+    /// The inner one, then the outer one.
+    #[modify_arg(method = "nested", at = concat(ordinal = 0), index = 0)]
+    fn inner(a: i32) -> i32 {
+        a + 1
+    }
+
+    #[modify_arg(method = "nested", at = concat(ordinal = 1), index = 0)]
+    fn outer(a: i32) -> i32 {
+        a + 10
+    }
+
+    #[redirect(method = "redirected", at = concat)]
+    fn redirected(env: &mut Env, a: i32) -> Result<JString> {
+        Ok(env.new_string(format!("{a}?"))?)
+    }
+
+    /// The builder itself can still be looked for.
+    #[modify_expression_value(method = "second", at = concat(ordinal = 1))]
+    fn second(env: &mut Env, original: JString) -> Result<JString> {
+        Ok(env.new_string(format!("{original}."))?)
+    }
+
+    #[inject(method = "second", at = invoke("Ljava/lang/StringBuilder;append"), require = 6)]
+    fn appends() {}
+
+    /// Several injectors, the wrap first.
+    #[wrap_operation(method = "all", at = concat)]
+    fn all_wrap(env: &mut Env, a: i32, original: Operation<JString>) -> Result<JString> {
+        Ok(original.call(env, (a * 10 + 1,))?)
+    }
+
+    #[modify_expression_value(method = "all", at = concat)]
+    fn all_value(env: &mut Env, original: JString) -> Result<JString> {
+        Ok(env.new_string(format!("{original}v"))?)
+    }
+
+    #[modify_arg(method = "all", at = concat, index = 0)]
+    fn all_arg(a: i32) -> i32 {
+        a + 6
+    }
+
+    #[modify_args(method = "all", at = concat, require = 1)]
+    fn all_args(a: i32) -> (i32,) {
+        (a,)
+    }
+
+    #[inject(method = "all", at = invoke("Ljava/lang/StringBuilder;append", ordinal = 1))]
+    fn all_append() {}
+
+    #[modify_arg(method = "twice", at = concat, index = 0)]
+    fn twice(a: i32) -> i32 {
+        a + 10
+    }
+
+    #[wrap_operation(method = "shared", at = concat)]
+    fn shared(env: &mut Env, a: i32, b: i32, original: Operation<JString>) -> Result<JString> {
+        Ok(original.call(env, (a + 4, b + 9))?)
+    }
+
+    /// Only the one that ends the method.
+    #[modify_arg(method = "byHand", at = concat, index = 1, allow = 1)]
+    fn by_hand(a: i32) -> i32 {
+        a + 1
+    }
+}
+
+/// The same concatenation again.
+#[mixin(target = Old, priority = 1100)]
+struct OldAgainMixin;
+
+#[mixin_impl]
+impl OldAgainMixin {
+    #[modify_arg(method = "twice", at = concat, index = 0)]
+    fn twice(a: i32) -> i32 {
+        a * 3
+    }
+}
+
+#[mixin(target = "t/OldInterface")]
+struct OldInterfaceMixin;
+
+#[mixin_impl]
+impl OldInterfaceMixin {
+    #[modify_arg(method = "concat", at = concat, index = 0)]
+    fn concat(a: i32) -> i32 {
+        a + 10
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::handler::Handler;
-use crate::injector::{InjectContext, Injector, InsnHandle};
+use crate::injector::{InjectContext, Injector, InsnHandle, Replaces};
 
 /// Replaces the whole body of the target method with a call to a handler
 /// (Mixin's `@Overwrite`). The point only has to match once; use
@@ -25,6 +25,10 @@ impl Overwrite {
 impl Injector for Overwrite {
     fn name(&self) -> &str {
         "overwrite"
+    }
+
+    fn replaces(&self) -> Replaces {
+        Replaces::Body
     }
 
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, _targets: &[InsnHandle]) -> Result<()> {

@@ -102,6 +102,7 @@
 //! # Ok(()) }
 //! ```
 
+mod concat;
 pub mod edit;
 mod error;
 pub mod handler;
@@ -119,7 +120,7 @@ pub mod unique;
 pub use edit::{ClassEditor, MethodEditor};
 pub use error::{Error, ErrorKind, Location, Result};
 pub use handler::{Callee, Handler, HandlerId, NativeMethod, NativePlacement};
-pub use injector::{InjectContext, Injector, InsnHandle, Loads};
+pub use injector::{InjectContext, Injector, InsnHandle, Loads, Replaces};
 pub use member::MemberRef;
 pub use patch::{DEFAULT_PRIORITY, Injection, Patch};
 pub use point::{At, InjectionPoint, PointContext, Shift, Slice};

@@ -199,6 +199,8 @@ pub(crate) struct HandlerSink {
     in_target: bool,
     bridge_name: String,
     natives: Vec<NativeMethod>,
+    /// Generated methods for the bridge class.
+    helpers: Vec<MethodNode<'static>>,
     by_key: HashMap<(HandlerId, String), usize>,
     used_names: HashSet<String>,
     /// Declared descriptors of the handlers ([`crate::Patch::native`]).
@@ -223,6 +225,7 @@ impl HandlerSink {
             in_target,
             bridge_name: format!("{}{}", class.name, bridge_suffix),
             natives: Vec::new(),
+            helpers: Vec::new(),
             by_key: HashMap::new(),
             used_names: class.methods.iter().map(|m| m.name.to_string()).collect(),
             expected: HashMap::new(),
@@ -269,7 +272,7 @@ impl HandlerSink {
                 if let Some(&i) = self.by_key.get(&key) {
                     return Ok(self.callee(i));
                 }
-                let name = self.unique_name(id);
+                let name = self.unique_name(&format!("patchit${id}"));
                 let owner = if self.in_target {
                     class.methods.push(MethodNode::new(
                         AccessFlags::PRIVATE
@@ -306,15 +309,50 @@ impl HandlerSink {
         }
     }
 
-    fn unique_name(&mut self, id: &HandlerId) -> String {
-        let base: String = std::iter::once("patchit$".to_owned())
-            .chain(id.as_str().chars().map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
-                    c.to_string()
-                } else {
-                    "_".to_owned()
-                }
-            }))
+    /// See [`InjectContext::helper`](crate::InjectContext).
+    pub fn helper(
+        &mut self,
+        class: &mut ClassNode<'_>,
+        name: &str,
+        desc: &str,
+        body: impl FnOnce(&mut CodeBuilder<'_, 'static>),
+    ) -> Result<Callee> {
+        let name = self.unique_name(name);
+        let (owner, access) = if self.in_target {
+            (&self.target, AccessFlags::PRIVATE)
+        } else {
+            (&self.bridge_name, AccessFlags::PUBLIC)
+        };
+        let mut m = MethodNode::new(
+            access | AccessFlags::STATIC | AccessFlags::SYNTHETIC,
+            JStr::from(name.clone()),
+            JStr::from(desc.to_owned()),
+        );
+        body(&mut m.builder());
+        m.compute_maxs()?;
+        let owner = owner.clone();
+        if self.in_target {
+            class.methods.push(m);
+        } else {
+            self.helpers.push(m);
+        }
+        Ok(Callee {
+            owner,
+            name,
+            desc: desc.to_owned(),
+            interface: false,
+            locals: Vec::new(),
+        })
+    }
+
+    fn unique_name(&mut self, wanted: &str) -> String {
+        let base: String = wanted
+            .chars()
+            .map(|c| match c {
+                '_' | '$' => c,
+                c if c.is_ascii_alphanumeric() => c,
+                _ => '_',
+            })
             .collect();
         let mut name = base.clone();
         let mut n = 1;
@@ -325,14 +363,14 @@ impl HandlerSink {
         name
     }
 
-    /// The natives and, if any native went there, the bridge class.
+    /// The natives and, if any method went there, the bridge class.
     pub fn finish(self, major_version: u16) -> Result<(Vec<NativeMethod>, Option<GeneratedClass>)> {
         let in_bridge: Vec<_> = self
             .natives
             .iter()
             .filter(|n| n.class == self.bridge_name)
             .collect();
-        let bridge = if in_bridge.is_empty() {
+        let bridge = if in_bridge.is_empty() && self.helpers.is_empty() {
             None
         } else {
             let mut node = ClassNode::new(
@@ -354,6 +392,7 @@ impl HandlerSink {
                     JStr::from(n.desc.clone()),
                 );
             }
+            node.methods.extend(self.helpers);
             Some(GeneratedClass {
                 name: self.bridge_name.clone(),
                 bytes: node.to_bytes()?,

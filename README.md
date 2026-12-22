@@ -156,7 +156,7 @@ Injection points and injectors are open traits. Built in: points `HEAD`,
 (by class or by constructor, `Lcom/x/Foo;<init>(I)V`), `INVOKEDYNAMIC`,
 `ARRAY_GET`, `ARRAY_SET`, `ARRAY_LENGTH` (by field or array type),
 `LAMBDA` (creation of lambdas and method references), `CONCAT` (string
-concatenation, Java 9+), `CONSTANT`, `LOAD`, `STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
+concatenation), `CONSTANT`, `LOAD`, `STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
 (`BEFORE`/`AFTER`/`BY`); injectors `Inject` (with Mixin-style
 `CallbackInfo`/`CallbackInfoReturnable`), `ModifyReturnValue`, `Redirect`,
 `ModifyVariable`, `ModifyConstant`, `ModifyArg`, `ModifyArgs`, `Overwrite`, and the

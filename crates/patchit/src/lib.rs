@@ -154,16 +154,21 @@
 //! throws.
 //!
 //! The MixinExtras injectors (`wrap_operation`, `modify_expression_value`,
-//! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the
-//! same instruction all apply, in order.
+//! `wrap_with_condition`, `modify_receiver`) chain: several handlers of a
+//! mixin on the same instruction all apply, in order. A `wrap_operation` or
+//! `redirect` is the innermost, wherever it is declared (unless `order`
+//! says otherwise): `modify_arg` changes what it gets, and
+//! `modify_expression_value` what it returned.
 //!
-//! **Lambdas and string concatenation** are `invokedynamic` instructions
-//! (concatenation only in classes compiled for Java 9 or later). Injectors
-//! that take calls take them too, without a receiver: the operands of `concat`
-//! are the parts that are not constants, those of `lambda` the captured
-//! values (`this` first, if the lambda uses it). They are ordinary values
-//! of a handler: name that one e.g. `owner: Game`, since `this` and `&self`
-//! are the instance the target method runs on. The body of a lambda is a
+//! **Lambdas and string concatenation** (`lambda`, `concat`) are operations
+//! without a receiver, for the injectors that take calls. The operands of
+//! `concat` are the parts that are not constants. In classes compiled for
+//! Java 8 or older, where it is a chain of `StringBuilder.append`, objects
+//! other than strings are `JObject`, and `byte` and `short` are `i32`; in
+//! newer ones they have their own types. The operands of `lambda` are the
+//! captured values (`this` first, if the lambda uses it). They are ordinary
+//! values of a handler: name that one e.g. `owner: Game`, since `this` and
+//! `&self` are the instance the target method runs on. The body of a lambda is a
 //! method such as `lambda$tick$0`.
 //!
 //! Common keys: `require`, `expect`, `allow`, `order`, `slice(from = .., to =
