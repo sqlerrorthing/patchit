@@ -6,11 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
 
 [dependencies]
-patchit-classfile = { path = "../patchit-classfile" }
-patchit-inject = { path = "../patchit-inject" }
-patchit-macros = { path = "../patchit-macros" }
+patchit-classfile.workspace = true
+patchit-inject.workspace = true
+patchit-macros.workspace = true
 jni = "=0.22.4"
 thiserror = "2.0"
 inventory = "0.3"

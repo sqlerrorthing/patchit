@@ -9,6 +9,14 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sqlerrorthing/patchit"
 
+[workspace.dependencies]
+patchit = { path = "crates/patchit" }
+patchit-bindgen = { path = "crates/patchit-bindgen" }
+patchit-classfile = { path = "crates/patchit-classfile" }
+patchit-inject = { path = "crates/patchit-inject" }
+patchit-macros = { path = "crates/patchit-macros" }
+patchit-mappings = { path = "crates/patchit-mappings" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"

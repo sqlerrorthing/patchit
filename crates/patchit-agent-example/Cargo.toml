@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-patchit = { path = "../patchit" }
+patchit.workspace = true
 # Runs the mod's module initialization when the library loads.
 ctor = "1"
 

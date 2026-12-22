@@ -16,10 +16,10 @@ yarn = []
 mojmap = []
 
 [dependencies]
-patchit = { path = "../patchit" }
+patchit.workspace = true
 
 [build-dependencies]
-patchit-bindgen = { path = "../patchit-bindgen" }
+patchit-bindgen.workspace = true
 
 [dev-dependencies]
 jni = { version = "=0.22.4", features = ["invocation"] }

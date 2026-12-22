@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-patchit = { path = "../patchit" }
+patchit.workspace = true
 
 [lints.rust]
 missing_debug_implementations = "warn"

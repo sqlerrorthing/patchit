@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-patchit-classfile = { path = "../patchit-classfile" }
-patchit-mappings = { path = "../patchit-mappings" }
+patchit-classfile.workspace = true
+patchit-mappings.workspace = true
 thiserror = "2.0"
 zip = { version = "7", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
