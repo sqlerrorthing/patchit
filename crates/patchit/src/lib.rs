@@ -94,7 +94,7 @@
 //! types of the [`jni`] crate (`JObject`, `JString`, ...), arrays
 //! (`JIntArray` = `int[]`, `JObjectArray<JString>` = `String[]`,
 //! `JObjectArray<JIntArray>` = `int[][]`) and bindings
-//! declared with [`java_class!`] (a thin layer over
+//! declared with [`java_class!`] (with the syntax of
 //! [`jni::bind_java_type!`]). A type can be used in a handler if it
 //! implements [`JavaType`], [`FromJni`] (parameters) or [`IntoJni`] (return
 //! values).
@@ -166,14 +166,21 @@
 //! **Lifetimes.** Handlers share `'local` (the frame of the native call)
 //! with the mixin type: `&mut Env`, `CallbackInfo`, `Operation`, the `jni`
 //! reference types and every `'_` use it. So `fn f(&self, env: &mut Env) ->
-//! Result<JString>` works as written; another binding that must share the
-//! frame lifetime is written `Game<'_>`.
+//! Result<JString>` works as written, and so do bindings: `fn f(&self, env:
+//! &mut Env, old: Game) -> Result<Game>`. The macro takes any type written as
+//! a bare CamelCase name for a binding; a handler that declares lifetimes of
+//! its own is left as it is.
 //!
-//! **Limitation.** Bindings cache their class and member ids once per
-//! process (as `jni::bind_java_type!` does), so a target class loaded by two
-//! class loaders is not supported yet.
+//! **Class loaders.** Several classes of the same name, each from its own
+//! class loader, can be patched and used at once: `self.hp(env)` uses the
+//! class of the instance, `Game::new(env, ..)` and static members use the
+//! class that the patched class sees, i.e. the one its loader finds. In code
+//! that no handler runs (a thread of its own), it is the class used first.
+//! Bindings hold the classes they have used, so their loaders are never
+//! collected.
 
 pub mod agent;
+mod binding;
 mod callback;
 mod error;
 mod mapped;
@@ -214,11 +221,11 @@ pub mod prelude {
     pub use jni::sys::{jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jshort};
 }
 
-/// Declares a binding to a Java class: [`jni::bind_java_type!`] plus the
-/// traits handlers need ([`JavaType`], [`JavaClass`], [`FromJni`],
+/// Declares a binding to a Java class, like [`jni::bind_java_type!`], with
+/// the traits handlers need ([`JavaType`], [`JavaClass`], [`FromJni`],
 /// [`IntoJni`]).
 ///
-/// Everything after the class name is passed to `bind_java_type!`:
+/// The syntax after the class name is that of `bind_java_type!`:
 ///
 /// ```ignore
 /// patchit::java_class! {
@@ -231,6 +238,12 @@ pub mod prelude {
 /// The Java class can also be a string (`"com.example.Outer$Inner"`,
 /// `".a"` for the default package).
 ///
+/// Unlike with `bind_java_type!`, there is no `PlayerAPI` type, member ids
+/// are looked up when first used, and classes of the same name from
+/// different class loaders work side by side. A binding with
+/// `native_methods`, `hooks` or `unsafe` entries in its `type_map` is left to
+/// `bind_java_type!` and knows one class per process.
+///
 /// Bindings generated from a jar by `patchit-bindgen` expand to the same
 /// thing, with a leading `@mapped(runtime, named, [(named, desc,
 /// runtime), ..])` that records the names the mappings gave the class and
@@ -241,8 +254,7 @@ macro_rules! java_class {
         @mapped($internal:literal, $named:literal, [$(($n:literal, $d:literal, $r:literal)),* $(,)?])
         $vis:vis $name:ident => $java:literal $(, $($body:tt)*)?
     ) => {
-        $crate::jni::bind_java_type! {
-            jni = ::patchit::jni,
+        $crate::__private::__bind_class! {
             $vis $name => $java
             $(, $($body)*)?
         }
@@ -256,16 +268,14 @@ macro_rules! java_class {
         );
     };
     ($vis:vis $name:ident => $java:literal $(, $($body:tt)*)?) => {
-        $crate::jni::bind_java_type! {
-            jni = ::patchit::jni,
+        $crate::__private::__bind_class! {
             $vis $name => $java
             $(, $($body)*)?
         }
         $crate::__java_ref_impls!($name, $crate::__internal_name!($java));
     };
     ($vis:vis $name:ident => $first:ident $(. $rest:ident)* $(, $($body:tt)*)?) => {
-        $crate::jni::bind_java_type! {
-            jni = ::patchit::jni,
+        $crate::__private::__bind_class! {
             $vis $name => $first $(. $rest)*
             $(, $($body)*)?
         }

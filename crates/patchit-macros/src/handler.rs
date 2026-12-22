@@ -364,10 +364,11 @@ const FRAME_TYPES: &[&str] = &[
 
 /// Lifetime elision for handlers that declare no lifetime: adds `'local`
 /// (the native method's frame), and uses it for every `'_` and for the
-/// lifetime left out of the frame types above. So `fn f(env: &mut Env) ->
-/// Result<JString>` means `fn f<'local>(env: &mut Env<'local>) ->
-/// Result<JString<'local>>`. Other types (bindings) get it with `'_`:
-/// `Game<'_>`.
+/// lifetime left out of the frame types above and of bindings: any other
+/// type written as a bare CamelCase name (primitives are lower case). So
+/// `fn f(env: &mut Env, x: Game) -> Result<Game>` means `fn f<'local>(env:
+/// &mut Env<'local>, x: Game<'local>) -> Result<Game<'local>>`. The error
+/// type of a `Result` stays as it is.
 fn elide_lifetimes(sig: &mut syn::Signature, impl_local: bool) {
     if sig.generics.lifetimes().next().is_some() {
         return;
@@ -381,8 +382,20 @@ fn elide_lifetimes(sig: &mut syn::Signature, impl_local: bool) {
             }
         }
         fn visit_path_segment_mut(&mut self, seg: &mut syn::PathSegment) {
+            let name = seg.ident.to_string();
+            if name == "Result" {
+                if let PathArguments::AngleBracketed(a) = &mut seg.arguments {
+                    if let Some(GenericArgument::Type(t)) = a.args.first_mut() {
+                        self.visit_type_mut(t);
+                    }
+                }
+                return;
+            }
             syn::visit_mut::visit_path_segment_mut(self, seg);
-            if !FRAME_TYPES.contains(&seg.ident.to_string().as_str()) {
+            let binding = seg.arguments.is_none()
+                && name != "Self"
+                && name.starts_with(|c: char| c.is_uppercase());
+            if !binding && !FRAME_TYPES.contains(&name.as_str()) {
                 return;
             }
             let lt = GenericArgument::Lifetime(self.0.clone());
@@ -735,9 +748,11 @@ fn expand_handler(
         #[allow(non_snake_case, unused_mut, clippy::all)]
         extern "system" fn #tramp<'__jni, #(#generics: ::core::marker::Copy + 'static,)* __R: ::core::marker::Copy + ::core::default::Default + 'static>(
             mut __unowned: #p::EnvUnowned<'__jni>,
-            _: #p::jclass,
+            __class: #p::jclass,
             #(#raw_args: #generics,)*
         ) -> __R {
+            static __CALLERS: #p::Callers = #p::Callers::new();
+            let __entered = #p::enter(&__CALLERS, __class);
             __unowned
                 .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
                     #(#converts)*

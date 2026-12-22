@@ -105,9 +105,126 @@ fn value_text(e: &Expr) -> syn::Result<String> {
     }
 }
 
+/// The built-in points (`PointRegistry::with_builtins`): their name, the
+/// keys they take besides `ordinal` and `shift`, and the one they need.
+const POINTS: &[(&str, &[&str], Option<&str>)] = &[
+    ("head", &[], None),
+    ("ctor_head", &[], None),
+    ("tail", &[], None),
+    ("return", &[], None),
+    ("invoke", &["target", "opcode"], Some("target")),
+    ("invoke_assign", &["target", "opcode"], Some("target")),
+    ("field", &["target", "opcode"], Some("target")),
+    ("new", &["target", "class"], None),
+    ("constant", CONSTANTS, None),
+    ("load", &["index", "type"], None),
+    ("store", &["index", "type"], None),
+    ("jump", &["opcode"], None),
+    ("opcode", &["opcode"], Some("opcode")),
+];
+
+const CONSTANTS: &[&str] = &["int", "long", "float", "double", "string", "class"];
+
+/// The candidate that `s` is probably a misspelling of.
+fn similar<'a>(s: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .map(|c| (distance(s, c), c))
+        .filter(|(d, c)| *d <= 2 && *d < c.len().max(2))
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, c)| c)
+}
+
+/// Edit distance, a swap of neighbours counting as one edit.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let change = usize::from(a[i - 1] != b[j - 1]);
+                let mut v = (d[i - 1][j] + 1)
+                    .min(d[i][j - 1] + 1)
+                    .min(d[i - 1][j - 1] + change);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    v = v.min(d[i - 2][j - 2] + 1);
+                }
+                v
+            };
+        }
+    }
+    d[a.len()][b.len()]
+}
+
 impl AtExpr {
+    /// Checks a built-in point's name and keys, so that a typo is a compile
+    /// error. What a `point(..)` takes is known only when it is registered.
+    fn check(&self) -> syn::Result<()> {
+        let name = unraw(&self.name);
+        if name == "point" {
+            return Ok(());
+        }
+        let Some((_, keys, needs)) = POINTS.iter().find(|p| p.0 == name) else {
+            let hint = match similar(&name, POINTS.iter().map(|p| p.0)) {
+                Some(s) => format!("did you mean `{s}`?"),
+                None => format!(
+                    "the points are {}; a registered one is `point(\"{name}\")`",
+                    POINTS.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")
+                ),
+            };
+            return Err(syn::Error::new(
+                self.name.span(),
+                format!("unknown injection point `{name}`: {hint}"),
+            ));
+        };
+        let mut given = Vec::new();
+        for arg in &self.args {
+            let (key, at) = match arg {
+                AtArg::Str(s) => ("target".to_owned(), s.to_token_stream()),
+                // Flags are checked where they are used.
+                AtArg::Flag(_) => continue,
+                AtArg::Kv(k, _) => (unraw(k), k.to_token_stream()),
+            };
+            let common = ["ordinal", "shift"];
+            if !keys.contains(&key.as_str()) && !common.contains(&key.as_str()) {
+                let all = || keys.iter().copied().chain(common);
+                let hint = match similar(&key, all()) {
+                    Some(s) => format!("did you mean `{s}`?"),
+                    None => format!("it takes {}", all().collect::<Vec<_>>().join(", ")),
+                };
+                return Err(syn::Error::new_spanned(
+                    at,
+                    format!("`{name}` has no `{key}`: {hint}"),
+                ));
+            }
+            given.push(key);
+        }
+        let missing = match needs {
+            Some(n) if !given.iter().any(|g| g == n) => Some(match *n {
+                "target" => format!("`{name}(\"..\")` needs its target"),
+                n => format!("`{name}(..)` needs `{n} = ..`"),
+            }),
+            _ if name == "constant"
+                && !given.iter().any(|g| CONSTANTS.contains(&g.as_str()))
+                && !self.args.iter().any(|a| matches!(a, AtArg::Flag(_))) =>
+            {
+                Some(format!(
+                    "`constant(..)` needs its value: one of {}, null",
+                    CONSTANTS.join(", ")
+                ))
+            }
+            _ => None,
+        };
+        match missing {
+            Some(m) => Err(syn::Error::new(self.name.span(), m)),
+            None => Ok(()),
+        }
+    }
+
     /// An expression of type `AtSpec`.
     pub fn to_spec(&self, p: &TokenStream) -> syn::Result<TokenStream> {
+        self.check()?;
         let raw_name = unraw(&self.name);
         let (value, _) = match raw_name.as_str() {
             "point" => (None, false),
@@ -252,5 +369,55 @@ pub fn named(name: &str) -> AtExpr {
     AtExpr {
         name: Ident::new(name, Span::call_site()),
         args: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(at: TokenStream) -> Option<String> {
+        let at: AtExpr = syn::parse2(at).unwrap();
+        at.to_spec(&quote!(p)).err().map(|e| e.to_string())
+    }
+
+    #[test]
+    fn known_points() {
+        for at in [
+            quote!(head),
+            quote!(return),
+            quote!(invoke("a.B.c", ordinal = 1, shift = after)),
+            quote!(field(target = "Lx/A;f:I", get)),
+            quote!(new),
+            quote!(new(class = "x/A")),
+            quote!(constant(int = 1)),
+            quote!(constant(null)),
+            quote!(load(index = 2)),
+            quote!(jump),
+            quote!(opcode(opcode = athrow)),
+            quote!(point("mymod:X", anything = 1)),
+        ] {
+            assert_eq!(error(at.clone()), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn typos() {
+        for (at, want) in [
+            (
+                quote!(haed),
+                "unknown injection point `haed`: did you mean `head`?",
+            ),
+            (quote!(invok("a")), "did you mean `invoke`?"),
+            (quote!(loop_start), "`point(\"loop_start\")`"),
+            (quote!(load(indx = 1)), "did you mean `index`?"),
+            (quote!(head("a")), "`head` has no `target`"),
+            (quote!(invoke), "needs its target"),
+            (quote!(opcode), "needs `opcode = ..`"),
+            (quote!(constant(ordinal = 1)), "needs its value"),
+        ] {
+            let e = error(at.clone()).unwrap_or_default();
+            assert!(e.contains(want), "{at}: {e}");
+        }
     }
 }

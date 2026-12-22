@@ -35,6 +35,7 @@
 //!   injector).
 
 mod at;
+mod bind;
 mod handler;
 mod remap;
 mod unique;
@@ -419,6 +420,13 @@ pub fn mixin_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
+}
+
+/// The body of `patchit::java_class!`.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __bind_class(input: TokenStream) -> TokenStream {
+    bind::expand(input.into()).into()
 }
 
 /// `key = value` or a bare flag inside a handler attribute.

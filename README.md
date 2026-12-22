@@ -223,8 +223,10 @@ let out = t.transform(&bytes, &TransformEnv::retransform(&hierarchy))?.unwrap();
 Mixins are a struct with `#[mixin]` and an impl block with `#[mixin_impl]`.
 Handlers are ordinary Rust functions; Java types are those of the
 [`jni`](https://crates.io/crates/jni) crate (0.22) plus bindings declared
-with `java_class!` (a thin layer over `jni::bind_java_type!`; bindings
-generated from a jar will expand to the same).
+with `java_class!` (the syntax of `jni::bind_java_type!`; bindings generated
+from a jar expand to the same). Classes of the same name from different
+class loaders work side by side: a binding uses the class of the instance,
+or the one the patched class sees.
 
 ```rust
 use patchit::prelude::*;
@@ -266,7 +268,7 @@ impl GameMixin {
 
     // another object to call the method on
     #[modify_receiver(method = "otherHelper", at = invoke("helper"))]
-    fn on_self(this: Game<'_>, recv: Game<'_>, x: i32) -> Game<'_> { this }
+    fn on_self(this: Game, recv: Game, x: i32) -> Game { this }
 }
 
 let mut mixins = patchit::Mixins::new();
@@ -513,8 +515,12 @@ What the agent does:
   the bootstrap loader;
 * frames are computed with super classes read from the loader's resources,
   so patching never loads classes;
-* a class that fails to patch loads unchanged, with a `[patchit] error:`
-  line on stderr. Options: `verbose` (log every class), `quiet`.
+* a mixin that fails to apply to a class is left out as a whole, with a
+  `[patchit] error:` line on stderr; `patchit::agent::failures()` returns
+  the list with the reasons. Options: `verbose` (log every class), `quiet`;
+* when the JVM exits, it warns about targets that were never loaded and
+  that no known loader can find (a misspelled name, missing mappings);
+  `patchit::agent::unloaded_targets()` lists the ones not loaded so far.
 
 A class patched on load and retransformed later (another agent, a second
 attach) is transformed as on load, so its natives stay bound.

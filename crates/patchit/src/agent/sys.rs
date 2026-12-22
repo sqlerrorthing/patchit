@@ -20,6 +20,7 @@ pub const JVMTI_ENABLE: c_int = 1;
 pub const JVMTI_PHASE_LIVE: c_int = 4;
 
 pub const JVMTI_EVENT_VM_INIT: c_int = 50;
+pub const JVMTI_EVENT_VM_DEATH: c_int = 51;
 pub const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: c_int = 54;
 pub const JVMTI_EVENT_CLASS_PREPARE: c_int = 56;
 pub const JVMTI_EVENT_OBJECT_FREE: c_int = 83;
@@ -84,6 +85,8 @@ pub type ObjectFree = unsafe extern "system" fn(jvmti: *mut jvmtiEnv, tag: jlong
 pub type VmInit =
     unsafe extern "system" fn(jvmti: *mut jvmtiEnv, jni: *mut jni::sys::JNIEnv, thread: jobject);
 
+pub type VmDeath = unsafe extern "system" fn(jvmti: *mut jvmtiEnv, jni: *mut jni::sys::JNIEnv);
+
 /// `jvmtiEventCallbacks`: one pointer per event, from `VMInit` (50) on.
 #[repr(C)]
 #[derive(Debug)]
@@ -102,6 +105,10 @@ impl Default for EventCallbacks {
 impl EventCallbacks {
     pub fn vm_init(&mut self, f: VmInit) -> &mut Self {
         self.cb[(JVMTI_EVENT_VM_INIT - FIRST_EVENT) as usize] = f as *const c_void;
+        self
+    }
+    pub fn vm_death(&mut self, f: VmDeath) -> &mut Self {
+        self.cb[(JVMTI_EVENT_VM_DEATH - FIRST_EVENT) as usize] = f as *const c_void;
         self
     }
     pub fn class_file_load_hook(&mut self, f: ClassFileLoadHook) -> &mut Self {

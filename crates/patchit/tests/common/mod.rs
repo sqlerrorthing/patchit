@@ -133,7 +133,7 @@ impl GameMixin {
         method = "bonus",
         at = new("Ljava/lang/StringBuilder;<init>(Ljava/lang/String;)V")
     )]
-    fn bonus_builder(env: &mut Env, sb: JStringBuilder<'_>) -> Result<JStringBuilder<'_>> {
+    fn bonus_builder(env: &mut Env, sb: JStringBuilder) -> Result<JStringBuilder> {
         let c = jni::objects::JValue::Char('c' as u16);
         env.call_method(
             &sb,
@@ -155,7 +155,7 @@ impl GameMixin {
 
     /// `other.helper(1)` inside `otherHelper` is called on `this` instead.
     #[modify_receiver(method = "otherHelper", at = invoke("helper"))]
-    fn helper_receiver(this: Game<'_>, recv: Game<'_>, x: i32) -> Game<'_> {
+    fn helper_receiver(this: Game, recv: Game, x: i32) -> Game {
         assert_eq!(x, 1);
         let _ = recv;
         this

@@ -8,7 +8,7 @@ public class Main {
     static final String[] CASES = {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
-        "Vars", "Args", "Locals", "LocalWrong", "Debug",
+        "Vars", "Args", "Locals", "LocalWrong", "Debug", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -171,4 +171,73 @@ class Arrays_ {
             + " " + Arrays.deepToString(grid())
             + " " + Arrays.toString(early());
     }
+}
+
+/** Defined by several class loaders; {@code id} tells the copies apart. */
+class Twice {
+    static int id;
+    static Twice last;
+    int hp;
+    Twice(int hp) { this.hp = hp; }
+    int m() { return 1; }
+    Twice self() { return this; }
+    int twice() { return hp * 2; }
+    Twice made(int hp) { return new Twice(hp); }
+    static String run() {
+        Twice t = new Twice(id * 10);
+        return t.m() + ":" + (t.self() != t) + ":" + (last != null ? last.hp : -1)
+            + ":" + t.made(3).hp + t.made(4).hp;
+    }
+}
+
+/** Two more copies of {@code Twice}, in loaders the context loader does not know. */
+class Loaders {
+    static class Own extends ClassLoader {
+        Own() { super(Loaders.class.getClassLoader()); }
+        @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!name.equals("t.Twice")) return super.loadClass(name, resolve);
+            Class<?> c = findLoadedClass(name);
+            if (c != null) return c;
+            try (var in = getResourceAsStream("t/Twice.class")) {
+                byte[] b = in.readAllBytes();
+                return defineClass(name, b, 0, b.length);
+            } catch (java.io.IOException e) {
+                throw new ClassNotFoundException(name, e);
+            }
+        }
+    }
+    static final Class<?>[] COPIES = new Class<?>[2];
+    static {
+        try {
+            for (int i = 0; i < COPIES.length; i++) {
+                COPIES[i] = new Own().loadClass("t.Twice");
+                var id = COPIES[i].getDeclaredField("id");
+                id.setAccessible(true);
+                id.setInt(null, i + 1);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+    static String run() throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (Class<?> c : COPIES) {
+            var m = c.getDeclaredMethod("run");
+            m.setAccessible(true);
+            try {
+                sb.append(m.invoke(null)).append(' ');
+            } catch (InvocationTargetException e) {
+                sb.append(e.getCause()).append(' ');
+            }
+        }
+        return sb.toString().trim();
+    }
+}
+
+/** A target that nothing loads. */
+class NeverLoaded { }
+
+class Report {
+    static String report() { return ""; }
+    static String run() { return report(); }
 }
