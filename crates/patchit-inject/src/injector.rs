@@ -12,17 +12,21 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use patchit_classfile::descriptor::method_types;
-use patchit_classfile::{AccessFlags, ClassNode, Code, CodeBuilder, Insn, Label, MethodNode};
+use patchit_classfile::{
+    AccessFlags, ClassHierarchy, ClassNode, Code, CodeBuilder, Insn, Label, MethodNode,
+};
 
 use crate::error::{ErrorKind, Location, Result};
 use crate::handler::{Callee, Handler, HandlerSink};
+use crate::local::{LocalSelector, Slots};
 use crate::transformer::GeneratedClass;
 
 /// Modifies a target method at the instructions selected by the injection
 /// points. Implement it to add a new kind of injection.
 ///
 /// `inject` is called once per target method with all points found in it
-/// (in code order). All points of all injections of one patch are found
+/// (in code order); if the injection captures locals, once per group of
+/// points where they are in the same slots. All points of all injections of one patch are found
 /// before any of them injects, so injections of the same patch never see
 /// each other's code; patches with lower priority see the code of patches
 /// with higher priority, like in Mixin.
@@ -73,6 +77,22 @@ pub(crate) struct Anchors {
 }
 
 impl Anchors {
+    /// Index of the target element of `h`: the first after its anchor that
+    /// is not an anchor itself.
+    pub fn index(&self, code: &Code<'_>, h: InsnHandle) -> usize {
+        let mut i = code
+            .label_position(h.0)
+            .expect("injection anchor was removed from the code")
+            + 1;
+        while let Some(Insn::Label(l)) = code.insns.get(i) {
+            if !self.labels.contains(l) {
+                break;
+            }
+            i += 1;
+        }
+        i
+    }
+
     /// Anchors the element at `index`, reusing an anchor already there.
     pub fn anchor(&mut self, code: &mut Code<'_>, index: usize) -> InsnHandle {
         if let Some(Insn::Label(l)) = code.insns.get(index) {
@@ -111,6 +131,39 @@ pub struct InjectContext<'c, 'a> {
     pub(crate) shared: &'c mut Shared,
     pub(crate) location: &'c Location,
     pub(crate) this_type: Option<&'c str>,
+    pub(crate) hierarchy: DynHierarchy<'c>,
+    /// `(type, slot)` of the captured locals, the same for all points of
+    /// this call.
+    pub(crate) locals: Vec<(String, u16)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DynHierarchy<'c>(pub &'c dyn ClassHierarchy);
+
+impl fmt::Debug for DynHierarchy<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClassHierarchy")
+    }
+}
+
+/// The slot `selector` picks at the anchor `h` of `method`, whose target is
+/// at index `at`.
+pub(crate) fn local_slot<'a>(
+    class: &ClassNode<'a>,
+    method: &MethodNode<'a>,
+    hierarchy: &dyn ClassHierarchy,
+    selector: &LocalSelector,
+    (h, at): (InsnHandle, usize),
+    read_only: bool,
+) -> Result<u16> {
+    let code = method.code.as_ref().expect("target method has code");
+    // Methods the analysis cannot follow (`jsr`) only have the debug table.
+    let slots = method
+        .locals_at(h.0, &class.name, hierarchy)
+        .ok()
+        .flatten()
+        .map(|types| Slots { types, hierarchy });
+    selector.resolve_with(method, code, at, slots.as_ref(), read_only)
 }
 
 impl<'c, 'a> InjectContext<'c, 'a> {
@@ -226,15 +279,7 @@ impl<'c, 'a> InjectContext<'c, 'a> {
 
     /// Index in [`Code::insns`] of the target element of `h`.
     pub fn index(&self, h: InsnHandle) -> usize {
-        let code = self.code();
-        let mut i = self.anchor_pos(h) + 1;
-        while let Some(Insn::Label(l)) = code.insns.get(i) {
-            if !self.anchors.labels.contains(l) {
-                break;
-            }
-            i += 1;
-        }
-        i
+        self.anchors.index(self.code(), h)
     }
 
     /// The target element of `h` (`None` only if a handle points past the
@@ -300,8 +345,33 @@ impl<'c, 'a> InjectContext<'c, 'a> {
 
     /// Resolves a handler with the given descriptor to a static method to
     /// call, declaring a native method for it if needed.
+    ///
+    /// Captured locals ([`Injection::local`](crate::Injection::local)) are
+    /// added to the descriptor here and loaded by [`Callee::emit`], so
+    /// injectors need not care about them.
     pub fn handler(&mut self, handler: &Handler, desc: &str) -> Result<Callee> {
-        self.shared.sink.resolve(self.class, handler, desc)
+        if self.locals.is_empty() {
+            return self.shared.sink.resolve(self.class, handler, desc);
+        }
+        let close = desc.find(')').unwrap_or(desc.len());
+        let locals: String = self.locals.iter().map(|(ty, _)| ty.as_str()).collect();
+        let desc = format!("{}{locals}{}", &desc[..close], &desc[close..]);
+        let mut callee = self.shared.sink.resolve(self.class, handler, &desc)?;
+        callee.locals.clone_from(&self.locals);
+        Ok(callee)
+    }
+
+    /// The slot of the local variable `selector` picks right before the
+    /// target of `h`. Checks that it holds a value of the type there.
+    pub fn local(&self, h: InsnHandle, selector: &LocalSelector) -> Result<u16> {
+        local_slot(
+            self.class,
+            self.method(),
+            self.hierarchy.0,
+            selector,
+            (h, self.index(h)),
+            false,
+        )
     }
 
     /// Plans loads of `this` (if the method is not static and

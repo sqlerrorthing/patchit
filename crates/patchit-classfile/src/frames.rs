@@ -626,6 +626,20 @@ pub fn compute_frames<'a>(
     desc: &JStr<'a>,
     hierarchy: &dyn ClassHierarchy,
 ) -> Result<()> {
+    analyze(code, class_name, access, name, desc, hierarchy, None).map(drop)
+}
+
+/// [`compute_frames`], also returning the types of the locals at the label
+/// `probe` (`None` if it is unreachable).
+fn analyze<'a>(
+    code: &mut Code<'a>,
+    class_name: &JStr<'a>,
+    access: AccessFlags,
+    name: &[u8],
+    desc: &JStr<'a>,
+    hierarchy: &dyn ClassHierarchy,
+    probe: Option<Label>,
+) -> Result<Option<Vec<VType<'a>>>> {
     code.insns.retain(|i| !matches!(i, Insn::Frame(_)));
     widen_far_jumps(code)?;
 
@@ -777,6 +791,11 @@ pub fn compute_frames<'a>(
         }
     }
 
+    let probed = match &probe {
+        Some(l) => states[pos(l)?].as_ref().map(|s| s.locals.clone()),
+        None => None,
+    };
+
     // Which real instructions need a frame: block starts that are jump
     // targets or handlers, and code right after an unconditional transfer.
     let mut need_frame = vec![false; n];
@@ -862,10 +881,34 @@ pub fn compute_frames<'a>(
         u16::try_from(max_stack).map_err(|_| Error::InvalidInstruction("max_stack overflow"))?;
     code.max_locals =
         u16::try_from(max_locals).map_err(|_| Error::InvalidInstruction("max_locals overflow"))?;
-    Ok(())
+    Ok(probed)
 }
 
 impl<'a> MethodNode<'a> {
+    /// The verification types of the local variable slots at `label`, one
+    /// entry per slot (a `long`/`double` is followed by [`VType::Top`];
+    /// slots past the end are unset). `None` if the method has no code or
+    /// the label is unreachable. The method is not changed.
+    pub fn locals_at(
+        &self,
+        label: Label,
+        class_name: &JStr<'a>,
+        hierarchy: &dyn ClassHierarchy,
+    ) -> Result<Option<Vec<VType<'a>>>> {
+        let Some(code) = &self.code else {
+            return Ok(None);
+        };
+        analyze(
+            &mut code.clone(),
+            class_name,
+            self.access,
+            self.name.as_bytes(),
+            &self.desc,
+            hierarchy,
+            Some(label),
+        )
+    }
+
     /// Computes frames and maxs for this method's code, if any. See
     /// [`compute_frames`].
     pub fn compute_frames(

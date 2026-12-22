@@ -5,11 +5,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use patchit_classfile::hierarchy::{Chain, NoHierarchy};
-use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, JStr, Label};
+use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, Label};
 
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::handler::{HandlerSink, NativeMethod, NativePlacement};
-use crate::injector::{Anchors, InjectContext, InsnHandle, Shared};
+use crate::injector::{Anchors, DynHierarchy, InjectContext, InsnHandle, Shared, local_slot};
+use crate::local::assignable;
 use crate::member::select_methods;
 use crate::patch::Patch;
 use crate::point::{CtorHead, InjectionPoint, PointContext};
@@ -256,6 +257,15 @@ impl Transformer {
     }
 }
 
+/// Points of one injection in one method that are injected together.
+struct Planned {
+    injection: usize,
+    method: usize,
+    points: Vec<InsnHandle>,
+    /// `(type, slot)` of the captured locals at all of `points`.
+    locals: Vec<(String, u16)>,
+}
+
 type MemberKey = (bool, String, String, u16);
 
 fn members(class: &ClassNode<'_>) -> HashSet<MemberKey> {
@@ -278,32 +288,13 @@ fn members(class: &ClassNode<'_>) -> HashSet<MemberKey> {
     fields.chain(methods).collect()
 }
 
-/// Whether `class` is a subtype of `ty`, as far as the verifier cares: it
-/// accepts any object as an interface. Unknown classes count as fitting.
+/// Whether instances of `class` can be passed as `ty`, for the verifier.
 fn fits(class: &ClassNode<'_>, ty: &str, hierarchy: &dyn ClassHierarchy) -> bool {
-    if ty == "java/lang/Object" || class.name == ty {
-        return true;
-    }
-    if hierarchy
-        .class_info(&JStr::new(ty))
-        .is_none_or(|i| i.is_interface)
-    {
-        return true;
-    }
-    let mut next = class.super_name.as_ref().map(|s| s.to_string());
-    while let Some(name) = next {
-        if name == ty {
-            return true;
-        }
-        if name == "java/lang/Object" {
-            return false;
-        }
-        match hierarchy.class_info(&JStr::new(&name)) {
-            Some(i) => next = i.super_name.map(|s| s.to_string()),
-            None => return true,
-        }
-    }
-    false
+    class.name == ty
+        || class
+            .super_name
+            .as_ref()
+            .is_none_or(|s| assignable(&s.to_string(), ty, hierarchy))
 }
 
 /// Applies `patches`, in the given order, to an already parsed class.
@@ -328,6 +319,20 @@ pub fn apply(
             shared.sink.expected.insert(id.clone(), desc.clone());
         }
     }
+    // The class itself and the runtime classes are known.
+    let mut this = Hierarchy::new();
+    this.add_node(class);
+    this.insert(
+        crate::runtime::CALLBACK_INFO,
+        Some("java/lang/Object"),
+        false,
+    )
+    .insert(
+        crate::runtime::CALLBACK_INFO_RETURNABLE,
+        Some(crate::runtime::CALLBACK_INFO),
+        false,
+    );
+    let h_all = Chain(&this, env.hierarchy);
     let mut anchors: HashMap<usize, Anchors> = HashMap::new();
     let mut touched: HashSet<usize> = HashSet::new();
     let mut applied = Vec::new();
@@ -351,7 +356,7 @@ pub fn apply(
         order.sort_by_key(|&i| (patch.injections[i].order, i));
 
         // Prepare: find and anchor every point of every injection.
-        let mut plan: Vec<(usize, usize, Vec<InsnHandle>)> = Vec::new();
+        let mut plan: Vec<Planned> = Vec::new();
         for &ii in &order {
             let inj = &patch.injections[ii];
             loc.injection = Some(inj.name.clone());
@@ -413,7 +418,42 @@ pub fn apply(
                     method: method_name,
                     points: handles.len(),
                 });
-                plan.push((ii, mi, handles));
+                // Points where the captured locals are in the same slots go
+                // to the injector together.
+                let mut groups: Vec<Planned> = Vec::new();
+                if inj.locals.is_empty() {
+                    groups.push(Planned {
+                        injection: ii,
+                        method: mi,
+                        points: handles,
+                        locals: Vec::new(),
+                    });
+                } else {
+                    let m = &class.methods[mi];
+                    let code = m.code.as_ref().unwrap();
+                    for h in handles {
+                        let at = a.index(code, h);
+                        let locals = inj
+                            .locals
+                            .iter()
+                            .map(|l| {
+                                let slot = local_slot(class, m, &h_all, l, (h, at), true)?;
+                                Ok((l.ty.clone(), slot))
+                            })
+                            .collect::<Result<Vec<_>>>()
+                            .map_err(|e| e.fill(&mloc))?;
+                        match groups.iter_mut().find(|g| g.locals == locals) {
+                            Some(g) => g.points.push(h),
+                            None => groups.push(Planned {
+                                injection: ii,
+                                method: mi,
+                                points: vec![h],
+                                locals,
+                            }),
+                        }
+                    }
+                }
+                plan.extend(groups);
             }
             if let Some(r) = inj.require {
                 if total < r {
@@ -443,7 +483,13 @@ pub fn apply(
         }
 
         // Inject.
-        for (ii, mi, handles) in plan {
+        for Planned {
+            injection: ii,
+            method: mi,
+            points: handles,
+            locals,
+        } in plan
+        {
             if handles.is_empty() {
                 continue;
             }
@@ -461,6 +507,8 @@ pub fn apply(
                 shared: &mut shared,
                 location: &mloc,
                 this_type: patch.this_type.as_deref(),
+                hierarchy: DynHierarchy(&h_all),
+                locals,
             };
             inj.injector
                 .inject(&mut cx, &handles)
@@ -529,19 +577,6 @@ pub fn apply(
     }
 
     // Frames are recomputed only for the methods that changed.
-    let mut this = Hierarchy::new();
-    this.add_node(class);
-    this.insert(
-        crate::runtime::CALLBACK_INFO,
-        Some("java/lang/Object"),
-        false,
-    )
-    .insert(
-        crate::runtime::CALLBACK_INFO_RETURNABLE,
-        Some(crate::runtime::CALLBACK_INFO),
-        false,
-    );
-    let h = Chain(&this, env.hierarchy);
     let name = class.name.clone();
     let old = class.major_version < 50;
     for &mi in &touched {
@@ -549,7 +584,7 @@ pub fn apply(
         let r = if old {
             m.compute_maxs()
         } else {
-            m.compute_frames(&name, &h)
+            m.compute_frames(&name, &h_all)
         };
         r.map_err(|e| {
             Error::from(e).fill(&Location {

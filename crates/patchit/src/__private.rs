@@ -9,6 +9,9 @@ pub use patchit_classfile::Opcode;
 pub use patchit_inject::injectors;
 pub use patchit_inject::{AtSpec, Handler, Injection, MemberRef, Shift};
 
+pub use crate::operation::Operands;
+pub use patchit_inject::injectors::LocalSelector;
+
 pub use crate::mapped::{MemberName, TargetNames, check_method, method_refs};
 pub use crate::types::{FromJni, IntoJni, JavaClass, JavaType};
 
@@ -178,7 +181,7 @@ pub const fn is_reference(desc: &str) -> bool {
     !b.is_empty() && (b[0] == b'L' || b[0] == b'[')
 }
 
-const fn const_eq(a: &str, b: &str) -> bool {
+pub const fn const_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

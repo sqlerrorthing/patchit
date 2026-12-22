@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::handler::HandlerId;
 use crate::injector::Injector;
+use crate::local::LocalSelector;
 use crate::member::MemberRef;
 use crate::point::At;
 use crate::unique::UniqueField;
@@ -137,6 +138,8 @@ pub struct Injection {
     pub allow: Option<usize>,
     /// Order within the patch; default 1000.
     pub order: i32,
+    /// See [`Injection::local`].
+    pub locals: Vec<LocalSelector>,
 }
 
 impl Injection {
@@ -154,6 +157,7 @@ impl Injection {
             expect: None,
             allow: None,
             order: DEFAULT_PRIORITY,
+            locals: Vec::new(),
         }
     }
 
@@ -164,6 +168,16 @@ impl Injection {
 
     pub fn at(mut self, at: At) -> Self {
         self.at.push(at);
+        self
+    }
+
+    /// Passes the value a local variable of the target method has at the
+    /// point to the handler, as an extra last parameter (MixinExtras'
+    /// `@Local`). Works with every injector; several locals are passed in
+    /// the order they were added. It is an error if the variable cannot be
+    /// found at some point.
+    pub fn local(mut self, selector: LocalSelector) -> Self {
+        self.locals.push(selector);
         self
     }
 

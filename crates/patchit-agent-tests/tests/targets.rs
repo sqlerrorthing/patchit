@@ -22,6 +22,11 @@ const EXPECTED: &[&str] = &[
     "BridgeOnly = 1",
     "Generated = 8",
     "Arrays_ = 306 [7, 8] z-b [[1], [9, 3]] [4]",
+    "Vars = 17 306 9 <a1> 2",
+    "Args = 441 2xy5.0 4 3",
+    "Locals = 409 23 [4 s 2 8 3][one][two]",
+    "LocalWrong = 6",
+    "Debug = 1045",
 ];
 
 /// Mixins that must be refused, with part of the reason.
@@ -30,18 +35,30 @@ const REFUSED: &[(&str, &str)] = &[
     ("SharedTypo", "expected at least 1 injection(s), found 0"),
     ("SharedMismatch", "has descriptor (J)J, but (I)I is needed"),
     ("CtorHeadMixin", "use ctor_head"),
+    ("VarsWrongMixin", "holds no such value here"),
+    (
+        "ArgsWrongMixin",
+        "returns 1 argument(s), but the call takes 2",
+    ),
+    ("LocalWrongMixin", "0 candidates"),
 ];
 
 fn compile(home: &Path, test: &str) -> PathBuf {
     let out = std::env::temp_dir().join(format!("patchit-targets-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
-    let st = command(home, "javac")
-        .args(["--release", "17", "-d"])
-        .arg(&out)
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("java/t/Main.java"))
-        .status()
-        .unwrap();
-    assert!(st.success(), "javac failed");
+    for (debug, file) in [("-g:lines", "Main.java"), ("-g", "Debug.java")] {
+        let st = command(home, "javac")
+            .args(["--release", "17", debug, "-d"])
+            .arg(&out)
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("java/t")
+                    .join(file),
+            )
+            .status()
+            .unwrap();
+        assert!(st.success(), "javac failed");
+    }
     out
 }
 

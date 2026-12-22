@@ -7,6 +7,8 @@ use std::fmt;
 use jni::Env;
 use jni::objects::{JClass, JClassLoader};
 use jni::strings::JNIString;
+use patchit_inject::injectors::{LocalAccess, LocalSelector};
+use patchit_inject::point::VarOp;
 use patchit_inject::{
     At, AtSpec, Handler, HandlerId, Injection, NativeMethod, Patch, PointRegistry, Transformer,
     UniqueField,
@@ -114,6 +116,25 @@ impl MixinBuilder<'_> {
     /// [`Mixins`].
     pub fn at(&self, spec: &AtSpec) -> Result<At> {
         Ok(self.points.resolve(spec)?)
+    }
+
+    /// Like [`at`](Self::at), for `#[modify_variable]`: a plain `load` or
+    /// `store` (without an `index` or `type` of its own) means the accesses
+    /// of the selected variable.
+    pub fn at_variable(&self, spec: &AtSpec, local: &LocalSelector) -> Result<At> {
+        let mut at = self.at(spec)?;
+        let op = match spec.value.to_ascii_uppercase().as_str() {
+            "LOAD" => VarOp::Load,
+            "STORE" => VarOp::Store,
+            _ => return Ok(at),
+        };
+        if spec.args.is_empty() {
+            at.point = std::sync::Arc::new(LocalAccess {
+                op,
+                local: local.clone(),
+            });
+        }
+        Ok(at)
     }
 
     pub fn inject(&mut self, injection: Injection) -> &mut Self {

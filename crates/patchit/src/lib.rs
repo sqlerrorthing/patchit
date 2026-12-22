@@ -131,12 +131,23 @@
 //! | `#[modify_return_value(method, at = return)]` | original value, then the target's args | the new value | `name(args)ret` when args are taken |
 //! | `#[redirect(method, at)]` | the call's receiver (instance calls) and args, or the field access's operands | what the operation returns | — |
 //! | `#[modify_arg(method, at, index)]` | the argument, or all args of the call | the new argument | — |
+//! | `#[modify_args(method, at)]` | all args of the call, then optionally the target's args | a tuple with the call's new args: `(i32, JString)`, `(i32,)` for one | — |
+//! | `#[modify_variable(method, at, ordinal = 1)]` | the variable, then the target's args | its new value | `name(args)` when args are taken |
 //! | `#[modify_constant(method, constant = int(20))]` | the constant, then the target's args | the new constant | `name(args)` when args are taken |
 //! | `#[overwrite]` / `#[overwrite(method)]` | the target's args (`this` required for instance methods) | the method's value | `name(args)ret`; name defaults to the handler's in lowerCamelCase |
 //! | `#[wrap_operation(method, at)]` | the operation's receiver and args (as for `#[redirect]`), then `Operation<R>` (or `&Operation<R>`) | `R`, what the operation returns | — |
 //! | `#[modify_expression_value(method, at)]` | the value (of a call, field read, constant, `new`, `instanceof`, ...), then the target's args | the new value | `name(args)` when args are taken |
 //! | `#[wrap_with_condition(method, at)]` | the operands of a `void` call or a field write (as for `#[redirect]`), then optionally the target's args | `bool`: run the operation? | — |
 //! | `#[modify_receiver(method, at)]` | the receiver and the other operands of an instance call or field access, then optionally the target's args | the receiver to use | — |
+//!
+//! **Local variables.** A handler of any injector can take locals of the
+//! target method: `#[local] x: i32` (the only `int` there), `#[local(ordinal
+//! = 1)]` (the second one), `#[local(index = 4)]` (a slot) or `#[local(name =
+//! "hp")]` (if the class was compiled with `-g`); `args_only` looks at the
+//! parameters only. `#[modify_variable]` picks its variable with the same
+//! keys, and with `at = load` / `at = store` acts on the loads or stores of
+//! that variable; at other points it changes the variable itself. The
+//! value passed is a copy: use `#[modify_variable]` to change it.
 //!
 //! The MixinExtras injectors (`wrap_operation`, `modify_expression_value`,
 //! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the

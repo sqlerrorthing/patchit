@@ -101,11 +101,18 @@ pub struct Callee {
     pub name: String,
     pub desc: String,
     pub interface: bool,
+    /// `(type, slot)` of the locals passed as last arguments
+    /// ([`Injection::local`](crate::Injection::local)).
+    pub locals: Vec<(String, u16)>,
 }
 
 impl Callee {
-    /// Emits `invokestatic` of this method.
+    /// Emits loads of [`locals`](Self::locals), then `invokestatic` of this
+    /// method. The other arguments must be on the stack.
     pub fn emit<'a>(&self, b: &mut CodeBuilder<'_, 'a>) {
+        for (ty, slot) in &self.locals {
+            b.load(ty, *slot);
+        }
         b.emit(Insn::Method {
             op: Opcode::Invokestatic,
             owner: JStr::from(self.owner.clone()),
@@ -201,6 +208,7 @@ impl HandlerSink {
                     name: name.clone(),
                     desc: desc.to_owned(),
                     interface: *interface,
+                    locals: Vec::new(),
                 })
             }
             Handler::Native(id) => {
@@ -249,6 +257,7 @@ impl HandlerSink {
             name: n.name.clone(),
             desc: n.desc.clone(),
             interface: false,
+            locals: Vec::new(),
         }
     }
 

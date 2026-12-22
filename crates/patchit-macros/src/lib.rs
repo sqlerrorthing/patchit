@@ -9,8 +9,8 @@
 //! `#[mixin_impl]` on an impl block looks for handler methods (methods with
 //! `#[inject]`, `#[modify_return_value]`, `#[redirect]`, `#[modify_arg]`,
 //! `#[modify_constant]`, `#[overwrite]`, `#[wrap_operation]`,
-//! `#[modify_expression_value]`, `#[wrap_with_condition]` or
-//! `#[modify_receiver]`). It keeps each method as written
+//! `#[modify_expression_value]`, `#[wrap_with_condition]`,
+//! `#[modify_receiver]`, `#[modify_variable]` or `#[modify_args]`). It keeps each method as written
 //! and adds:
 //!
 //! * a trampoline, `extern "system" fn __patchit_<name>`: the static native
@@ -29,6 +29,7 @@
 //! * `this` / `_this`: the target instance;
 //! * `&mut Env`: the JNI environment;
 //! * `&mut CallbackInfo` / `&mut CallbackInfoReturnable<T>` (`#[inject]`);
+//! * `#[local(..)] x: T`: a local variable of the target method;
 //! * everything else: values, in order (the target method's arguments, the
 //!   original value, the call's receiver and arguments, ... depending on the
 //!   injector).
