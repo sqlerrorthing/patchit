@@ -305,9 +305,11 @@ pub fn expand(name: &Ident, fields: &[Field]) -> (TokenStream, TokenStream) {
                 #[allow(non_snake_case, unused_mut, clippy::all)]
                 extern "system" fn #tramp<'__jni, __R: ::core::marker::Copy + ::core::default::Default + 'static>(
                     mut __unowned: #p::EnvUnowned<'__jni>,
-                    _: #p::jclass,
+                    __class: #p::jclass,
                     __this: #p::jobject,
                 ) -> __R {
+                    static __CALLERS: #p::Callers = #p::Callers::new();
+                    let __entered = #p::enter(&__CALLERS, __class);
                     __unowned
                         .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
                             let __this: #name<'_> = unsafe {

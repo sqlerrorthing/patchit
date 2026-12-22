@@ -48,6 +48,11 @@ impl<'a, 'local> JvmHierarchy<'a, 'local> {
         }
     }
 
+    /// Whether the loader finds the class file of `name`.
+    pub(crate) fn exists(&self, name: &str) -> bool {
+        self.read(name).is_some()
+    }
+
     fn read(&self, name: &str) -> Option<Vec<u8>> {
         let mut env = self.env.borrow_mut();
         let env: &mut Env<'local> = &mut env;

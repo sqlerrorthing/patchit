@@ -27,6 +27,8 @@ const EXPECTED: &[&str] = &[
     "Locals = 409 23 [4 s 2 8 3][one][two]",
     "LocalWrong = 6",
     "Debug = 1045",
+    "Loaders = 1020:true:11:35 2040:true:21:35",
+    "Report = 7 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 
 /// Mixins that must be refused, with part of the reason.
@@ -78,6 +80,11 @@ fn check(stdout: &str, stderr: &str) {
         .filter(|l| l.contains("[patchit] error"))
         .collect();
     assert_eq!(refused.len(), REFUSED.len(), "{stderr}");
+    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning: ")).collect();
+    assert!(
+        warnings.len() == 1 && warnings[0].contains("t/Mispelled was never loaded"),
+        "{warnings:?}"
+    );
 }
 
 #[test]

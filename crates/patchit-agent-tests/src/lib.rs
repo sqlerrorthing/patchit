@@ -392,4 +392,79 @@ impl DebugMixin {
     }
 }
 
+patchit::java_class! {
+    pub Twice => t.Twice,
+    constructors { fn new(hp: jint) },
+    methods { fn twice() -> jint },
+    fields { static id: jint, static last: t.Twice, hp: jint },
+}
+
+/// The bindings must use the copy of the class the handler runs for.
+#[mixin(target = Twice)]
+struct TwiceMixin;
+
+#[mixin_impl]
+impl TwiceMixin {
+    #[modify_return_value(method = "m")]
+    fn m(&self, env: &mut Env, _original: i32) -> Result<i32> {
+        let new = Twice::new(env, self.hp(env)? + 1)?;
+        Twice::set_last(env, &new)?;
+        Ok(Twice::id(env)? * 1000 + self.twice(env)?)
+    }
+
+    /// A binding in and out, with no lifetimes written.
+    #[modify_return_value(method = "made")]
+    fn made(env: &mut Env, original: Twice) -> Result<Twice> {
+        if original.hp(env)? == 3 {
+            return Ok(original);
+        }
+        Ok(Twice::new(env, 5)?)
+    }
+
+    #[modify_return_value(method = "made")]
+    fn made_again(&self, original: Twice) -> Twice {
+        original
+    }
+
+    #[inject(method = "self", at = return, cancellable)]
+    fn this(&self, env: &mut Env, ci: &mut CallbackInfoReturnable<Twice>) -> Result<()> {
+        let t = ci.return_value(env)?;
+        assert!(env.is_same_object(&t, self)?);
+        let new = Twice::new(env, 7)?;
+        ci.set_return_value(env, new)?;
+        Ok(())
+    }
+}
+
+#[mixin(targets = ["t/NeverLoaded", "t/Mispelled"])]
+struct UnloadedMixin;
+
+#[mixin_impl]
+impl UnloadedMixin {
+    #[inject(method = "<init>", at = return)]
+    fn init() {}
+}
+
+/// What the agent tells about patches that are not applied.
+#[mixin(target = "t/Report")]
+struct ReportMixin;
+
+#[mixin_impl]
+impl ReportMixin {
+    #[modify_return_value(method = "report")]
+    fn report(env: &mut Env, _original: JString) -> Result<JString> {
+        let failures = patchit::agent::failures();
+        let typo = failures
+            .iter()
+            .find(|f| {
+                f.patch
+                    .as_deref()
+                    .is_some_and(|p| p.ends_with("::SharedTypo"))
+            })
+            .map_or("none", |f| &f.class);
+        let unloaded = patchit::agent::unloaded_targets().join(",");
+        Ok(env.new_string(format!("{} {typo} {unloaded}", failures.len()))?)
+    }
+}
+
 patchit::agent!();

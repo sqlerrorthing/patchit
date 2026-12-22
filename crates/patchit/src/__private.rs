@@ -9,8 +9,10 @@ pub use patchit_classfile::Opcode;
 pub use patchit_inject::injectors;
 pub use patchit_inject::{AtSpec, Handler, Injection, MemberRef, Shift};
 
+pub use crate::binding::{BoundClass, Callers, Entered, Member, MemberKind, borrowed, enter};
 pub use crate::operation::Operands;
 pub use patchit_inject::injectors::LocalSelector;
+pub use patchit_macros::__bind_class;
 
 pub use crate::mapped::{MemberName, TargetNames, check_method, method_refs};
 pub use crate::types::{FromJni, IntoJni, JavaClass, JavaType};

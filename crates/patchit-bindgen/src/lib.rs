@@ -42,7 +42,7 @@
 //!
 //! # What is generated
 //!
-//! One `patchit::java_class!` per class (on top of `jni::bind_java_type!`),
+//! One `patchit::java_class!` per class (the syntax of `jni::bind_java_type!`),
 //! in modules that follow the named packages: `net.minecraft.world.World`
 //! becomes `net::minecraft::world::World`. Methods and fields get
 //! `snake_case` names (`getHealth` → `get_health`; overloads get their

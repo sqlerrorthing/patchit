@@ -69,6 +69,14 @@
 //!   other mixins of the class still apply; the error is printed to stderr
 //!   with a `[patchit]` prefix.
 //!
+//! # What was not applied
+//!
+//! [`failures`] lists the patches that could not be applied, with the
+//! reasons, and [`unloaded_targets`] the target classes the JVM has not
+//! loaded so far. When the JVM exits, the agent warns about targets that
+//! were never loaded and that no class loader it knows can find: usually a
+//! misspelled name or missing mappings.
+//!
 //! When a class patched at definition is retransformed again (by another
 //! agent, or by attaching twice), it is transformed the same way as at
 //! definition, so the methods added then stay and keep their bindings.
@@ -342,6 +350,34 @@ struct Agent {
     /// Retransformations per class, for bridge names.
     bridges: Mutex<HashMap<String, usize>>,
     patched: AtomicUsize,
+    /// Targets the JVM has loaded.
+    seen: Mutex<HashSet<String>>,
+    failures: Mutex<Vec<Failure>>,
+}
+
+/// A patch that was not applied to a class; see [`failures`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Failure {
+    /// Internal name of the class.
+    pub class: String,
+    /// The mixin's [`NAME`](crate::MixinHeader::NAME) (or the name of a
+    /// patch built by hand); `None` if the class got no patches at all.
+    pub patch: Option<String>,
+    pub reason: String,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.patch {
+            Some(p) => write!(
+                f,
+                "patching {}: mixin {p} is not applied: {}",
+                self.class, self.reason
+            ),
+            None => write!(f, "patching {}: {}", self.class, self.reason),
+        }
+    }
 }
 
 static AGENT: OnceLock<Agent> = OnceLock::new();
@@ -361,6 +397,72 @@ fn error(msg: impl fmt::Display) {
 impl Agent {
     fn is_target(&self, name: &str) -> bool {
         self.mixins.transformer().is_target(name) || self.transforms.contains_key(name)
+    }
+
+    /// Prints a failure and keeps it for [`failures`], once.
+    fn failed(&self, class: &str, patch: Option<&str>, reason: impl fmt::Display) {
+        let failure = Failure {
+            class: class.to_owned(),
+            patch: patch.map(str::to_owned),
+            reason: reason.to_string(),
+        };
+        error(&failure);
+        let mut all = self.failures.lock().unwrap();
+        if !all.contains(&failure) {
+            all.push(failure);
+        }
+    }
+
+    fn unloaded(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        let mut v: Vec<String> = self
+            .mixins
+            .transformer()
+            .targets()
+            .chain(self.transforms.keys().map(String::as_str))
+            .filter(|t| !seen.contains(*t))
+            .map(str::to_owned)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Warns about targets that do not seem to exist.
+    fn on_death<'local>(&self, env: &mut Env<'local>) -> Result<()> {
+        let unloaded = self.unloaded();
+        if self.log == LogLevel::Quiet || unloaded.is_empty() {
+            return Ok(());
+        }
+        // The system class loader, and those of the patched classes.
+        let mut loaders = vec![JObject::null()];
+        for (_, l) in self.defined.lock().unwrap().iter() {
+            let Some(l) = l else { continue };
+            let l = env.new_local_ref(l)?;
+            let mut known = l.is_null();
+            for k in &loaders {
+                known = known || env.is_same_object(k, &l)?;
+            }
+            if !known {
+                loaders.push(l);
+            }
+        }
+        for name in unloaded {
+            let found = loaders
+                .iter()
+                .any(|l| JvmHierarchy::new(env, l).exists(&name));
+            if found {
+                log!(self, Verbose, "{name} was never loaded, nothing to patch");
+            } else {
+                log!(
+                    self,
+                    Normal,
+                    "warning: target class {name} was never loaded and cannot be found; \
+                     is the name right?"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn was_defined(&self, env: &Env<'_>, name: &str, loader: &JObject<'_>) -> bool {
@@ -410,10 +512,7 @@ impl Agent {
             };
             let r = self.mixins.transformer().transform_isolated(bytes, &tenv)?;
             for f in &r.failed {
-                error(format!(
-                    "patching {name}: mixin {} is not applied: {}",
-                    f.patch, f.error
-                ));
+                self.failed(name, Some(&f.patch), &f.error);
             }
             let out = r.output;
             let mut class = out.as_ref().map(|o| o.class.clone());
@@ -586,15 +685,16 @@ impl Agent {
                     .mixins
                     .register_natives(env, &p.class, &class, &p.natives);
                 let _ = class.into_raw();
-                if r.is_ok() {
-                    log!(
+                match r {
+                    Ok(()) => log!(
                         self,
                         Verbose,
                         "bound {} native(s) of {name}",
                         p.natives.len()
-                    );
+                    ),
+                    Err(e) => self.failed(name, None, format!("binding natives: {e}")),
                 }
-                r
+                Ok(())
             }
             None => Ok(()),
         };
@@ -621,10 +721,11 @@ impl Agent {
                 if !self.is_target(name) {
                     continue;
                 }
+                self.seen.lock().unwrap().insert(name.to_owned());
                 if self.jvmti.is_modifiable_class(c).unwrap_or(false) {
                     targets.push((name.to_owned(), c));
                 } else {
-                    error(format!("{name} cannot be retransformed"));
+                    self.failed(name, None, "the JVM cannot retransform it");
                 }
             }
             if targets.is_empty() {
@@ -639,7 +740,7 @@ impl Agent {
                     for (name, c) in &targets {
                         match self.jvmti.retransform_classes(&[*c]) {
                             Ok(()) => ok += 1,
-                            Err(e) => error(format!("retransforming {name}: {e}")),
+                            Err(e) => self.failed(name, None, format!("retransforming: {e}")),
                         }
                     }
                     Ok(ok)
@@ -649,13 +750,24 @@ impl Agent {
     }
 }
 
-/// Runs `f` with an [`Env`] for a raw JNI pointer of the current thread,
-/// catching panics and clearing exceptions it leaves.
+/// [`try_env`], printing the error.
 unsafe fn with_env<T>(
     jni: *mut jni::sys::JNIEnv,
     what: &str,
     f: impl FnOnce(&mut Env<'_>) -> Result<T>,
 ) -> Option<T> {
+    // Safety: the caller's.
+    unsafe { try_env(jni, f) }
+        .map_err(|e| error(format!("{what}: {e}")))
+        .ok()
+}
+
+/// Runs `f` with an [`Env`] for a raw JNI pointer of the current thread,
+/// catching panics and clearing exceptions it leaves.
+unsafe fn try_env<T>(
+    jni: *mut jni::sys::JNIEnv,
+    f: impl FnOnce(&mut Env<'_>) -> Result<T>,
+) -> std::result::Result<T, String> {
     // Safety: the JVM passed this pointer for the current thread.
     let mut unowned = unsafe { EnvUnowned::from_raw(jni) };
     let outcome = unowned
@@ -669,19 +781,15 @@ unsafe fn with_env<T>(
         })
         .into_outcome();
     match outcome {
-        jni::Outcome::Ok(Ok(v)) => Some(v),
-        jni::Outcome::Ok(Err(e)) | jni::Outcome::Err(e) => {
-            error(format!("{what}: {e}"));
-            None
-        }
+        jni::Outcome::Ok(Ok(v)) => Ok(v),
+        jni::Outcome::Ok(Err(e)) | jni::Outcome::Err(e) => Err(e.to_string()),
         jni::Outcome::Panic(p) => {
             let msg = p
                 .downcast_ref::<&str>()
                 .map(|s| s.to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
-            error(format!("{what}: panicked: {msg}"));
-            None
+            Err(format!("panicked: {msg}"))
         }
     }
 }
@@ -723,28 +831,32 @@ unsafe extern "system" fn class_file_load_hook(
     if !agent.is_target(&name) {
         return;
     }
+    agent.seen.lock().unwrap().insert(name.clone());
     if agent.jvmti.phase().ok() != Some(sys::JVMTI_PHASE_LIVE) {
         // Before VMInit JNI cannot define classes yet; VMInit retransforms.
         log!(agent, Verbose, "{name} loaded before VMInit, patched later");
         return;
     }
     let redefined = !class_being_redefined.is_null();
-    let what = format!("patching {name}");
     let out = unsafe {
-        with_env(jni, &what, |env| {
+        try_env(jni, |env| {
             // Safety: a local reference (or null) from the JVM.
             let loader = JObject::from_raw(env, loader);
             agent.on_class(env, redefined, &loader, &name, bytes)
         })
     };
-    let Some(Some(out)) = out else { return };
+    let out = match out {
+        Ok(Some(out)) => out,
+        Ok(None) => return,
+        Err(e) => return agent.failed(&name, None, e),
+    };
     match agent.jvmti.allocate(out.len()) {
         Ok(p) => unsafe {
             std::ptr::copy_nonoverlapping(out.as_ptr(), p, out.len());
             *new_class_data = p;
             *new_class_data_len = out.len() as jint;
         },
-        Err(e) => error(format!("{what}: Allocate: {e}")),
+        Err(e) => agent.failed(&name, None, format!("Allocate: {e}")),
     }
 }
 
@@ -779,6 +891,11 @@ unsafe extern "system" fn vm_init(
             "retransformed {n} class(es) loaded before VMInit"
         );
     }
+}
+
+unsafe extern "system" fn vm_death(_jvmti: *mut jvmtiEnv, jni: *mut jni::sys::JNIEnv) {
+    let Some(agent) = AGENT.get() else { return };
+    unsafe { with_env(jni, "checking the targets", |env| agent.on_death(env)) };
 }
 
 /// The option string of a C caller (null = none).
@@ -861,6 +978,8 @@ unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'sta
         runtime: Mutex::new(HashSet::new()),
         bridges: Mutex::new(HashMap::new()),
         patched: AtomicUsize::new(0),
+        seen: Mutex::new(HashSet::new()),
+        failures: Mutex::new(Vec::new()),
     };
     if AGENT.set(agent).is_err() {
         return Err(Error::msg("the agent is already running"));
@@ -870,13 +989,15 @@ unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'sta
     let mut cb = EventCallbacks::default();
     cb.class_file_load_hook(class_file_load_hook)
         .class_prepare(class_prepare)
-        .vm_init(vm_init);
+        .vm_init(vm_init)
+        .vm_death(vm_death);
     jvmti
         .set_event_callbacks(&cb)
         .map_err(jvmti_err("SetEventCallbacks"))?;
     for ev in [
         sys::JVMTI_EVENT_CLASS_FILE_LOAD_HOOK,
         sys::JVMTI_EVENT_CLASS_PREPARE,
+        sys::JVMTI_EVENT_VM_DEATH,
     ] {
         jvmti
             .set_event_mode(true, ev)
@@ -990,6 +1111,30 @@ pub unsafe fn on_attach(
 /// counts), or `None` if no agent runs in this process.
 pub fn patched_count() -> Option<usize> {
     AGENT.get().map(|a| a.patched.load(Ordering::Relaxed))
+}
+
+/// The patches that could not be applied so far, each with its class and
+/// the reason (also printed to stderr). Empty if no agent runs.
+///
+/// Classes are patched as they load, so the list can grow later.
+///
+/// ```ignore
+/// for f in patchit::agent::failures() {
+///     my_log(&format!("{}: {}", f.class, f.reason));
+/// }
+/// ```
+pub fn failures() -> Vec<Failure> {
+    AGENT
+        .get()
+        .map(|a| a.failures.lock().unwrap().clone())
+        .unwrap_or_default()
+}
+
+/// Internal names of target classes that the JVM has not loaded so far,
+/// sorted. They are patched when they load; one that should be there by
+/// now is probably misspelled. Empty if no agent runs.
+pub fn unloaded_targets() -> Vec<String> {
+    AGENT.get().map(Agent::unloaded).unwrap_or_default()
 }
 
 /// Declares the JVMTI entry points (`Agent_OnLoad`, `Agent_OnAttach`) of
