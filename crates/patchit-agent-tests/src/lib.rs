@@ -908,6 +908,114 @@ impl EarlyMixin {
     }
 }
 
+patchit::java_class! { pub Overloads => t.Overloads }
+#[mixin(target = Overloads)]
+struct OverloadsMixin;
+#[mixin_impl]
+impl OverloadsMixin {
+    #[modify_return_value(method = "take")]
+    fn take(original: JString, _a: JObject) -> JString {
+        original
+    }
+}
+
+patchit::java_class! { pub Loose => t.Loose }
+patchit::java_class! {
+    pub Item => "t.Loose$Item",
+    constructors { fn new(name: JString) },
+    methods { fn size() -> jint },
+    fields { name: JString },
+}
+patchit::java_class! {
+    pub Big => "t.Loose$Big",
+    type_map = { Item => "t.Loose$Item" },
+    extends = { Item },
+    methods { fn number() -> jint },
+}
+
+/// `JObject` for a type without a binding, here `Item`.
+#[mixin(target = Loose)]
+struct LooseMixin;
+
+#[mixin_impl]
+impl LooseMixin {
+    /// Selects the method and casts what the handler returns.
+    #[modify_return_value(method = "pick")]
+    fn pick(env: &mut Env, original: JObject, _a: JObject, all: JObjectArray) -> Result<JObject> {
+        if all.is_null() {
+            return Ok(original);
+        }
+        Ok(all.get_element(env, 0)?)
+    }
+
+    /// The exact type goes first.
+    #[modify_return_value(method = "pick")]
+    fn pick_int(env: &mut Env, original: Item, a: i32) -> Result<Item> {
+        let name = format!("{}{a}!", original.name(env)?);
+        let name = env.new_string(name)?;
+        Ok(Item::new(env, &name)?)
+    }
+
+    #[inject(method = "get", at = head, cancellable)]
+    fn get(env: &mut Env, ci: &mut CallbackInfoReturnable<JObject>) -> Result<()> {
+        let name = env.new_string("a")?;
+        let item = Item::new(env, &name)?;
+        ci.set_return_value(env, item.into())?;
+        Ok(())
+    }
+
+    #[wrap_operation(method = "wrapped", at = invoke("pick"))]
+    fn wrapped(
+        env: &mut Env,
+        a: JObject,
+        all: JObjectArray,
+        original: Operation<JObject>,
+    ) -> Result<JObject> {
+        Ok(original.call(env, (&a, &all))?)
+    }
+
+    #[modify_return_value(method = "names")]
+    fn names(env: &mut Env, original: JObjectArray) -> Result<JObjectArray> {
+        let last = original.get_element(env, 1)?;
+        original.set_element(env, 0, &last)?;
+        Ok(original)
+    }
+
+    /// Not an `Item`: an exception, not a wrong type in the JVM.
+    #[redirect(method = "wrong", at = invoke("pick"))]
+    fn wrong(env: &mut Env, _a: JObject, _all: JObject) -> Result<JObject> {
+        Ok(env.new_string("no item")?.into())
+    }
+
+    #[redirect(method = "wrongInner", at = invoke("pick"))]
+    fn wrong_inner(env: &mut Env, _a: JObject, _all: JObject) -> Result<JObject> {
+        Ok(env.new_string("no item")?.into())
+    }
+
+    #[wrap_operation(method = "wrongInner", at = invoke("pick"))]
+    fn wrong_outer(
+        env: &mut Env,
+        a: Item,
+        all: JObject,
+        original: Operation<Item>,
+    ) -> Result<Item> {
+        Ok(original.call(env, (&a, &all))?)
+    }
+
+    /// The method, not the bridge `compareTo(Object)`.
+    #[modify_return_value(method = "compareTo")]
+    fn compare_to(original: i32, _other: JObject) -> i32 {
+        original + 1
+    }
+
+    /// Members of the super class, called on the binding of a subclass.
+    #[modify_return_value(method = "parent")]
+    fn parent(env: &mut Env, _original: JString, b: Big) -> Result<JString> {
+        let s = format!("{} {} {}", b.size(env)?, b.name(env)?, b.number(env)?);
+        Ok(env.new_string(s)?)
+    }
+}
+
 patchit::java_class! {
     pub Mutable => t.Mutable,
     methods { static fn fail() },

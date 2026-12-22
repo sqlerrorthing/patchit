@@ -36,12 +36,14 @@ const EXPECTED: &[&str] = &[
     "Wraps = 1023 101113 <[n]> [(a)]. (c2) 3031 12105 [1-x!] 1011 121 11 99",
     "Names = 105 205 105 5 9",
     "Early = 4",
+    "Loose = <b><int33!><a><other>y refused refused 2 300 big 7",
+    "Overloads = intthread",
     "Mutable = 1 true-1b-2-0.51.0E103s!1099511627776 2 12 24 3",
     "Elements = 742 2007 [5, 2, 3] [51, 22, 33] <b>1 -3 [[1, 18], [3, 4]] false6 31 caught",
     "Statics = 15,20,2004",
     "StaticsNoInit = 2,4",
     "Loaders = 1020:true:11:35:12 2040:true:21:35:24",
-    "Report = 9 t/Shared t/Mispelled,t/NeverLoaded",
+    "Report = 10 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 
 /// Mixins that must be refused, with part of the reason.
@@ -58,6 +60,7 @@ const REFUSED: &[(&str, &str)] = &[
     ("CtorCallMixin", "redirect cannot"),
     ("LocalWrongMixin", "0 candidates"),
     ("EarlyMixin", "before it calls super(..)"),
+    ("OverloadsMixin", "fit 2 overloads of take"),
 ];
 
 fn compile(home: &Path, test: &str) -> PathBuf {

@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use patchit_classfile::descriptor::method_types;
 use patchit_classfile::opcode::array_type;
 use patchit_classfile::{AccessFlags, ClassNode, CodeBuilder, Insn, JStr, MethodNode, Opcode};
 
@@ -103,6 +104,9 @@ pub struct Callee {
     pub owner: String,
     pub name: String,
     pub desc: String,
+    /// The type the injector needs as the result, if the method returns a
+    /// wider one: the result is cast.
+    pub cast: Option<String>,
     pub interface: bool,
     /// The locals passed as last arguments
     /// ([`Injection::local`](crate::Injection::local)).
@@ -123,7 +127,7 @@ impl Callee {
         cells.store(b);
     }
 
-    /// Only the `invokestatic`.
+    /// Only the `invokestatic` and the cast of its result.
     pub(crate) fn invoke(&self, b: &mut CodeBuilder<'_, '_>) {
         b.emit(Insn::Method {
             op: Opcode::Invokestatic,
@@ -132,7 +136,46 @@ impl Callee {
             desc: JStr::from(self.desc.clone()),
             interface: self.interface,
         });
+        if let Some(ty) = &self.cast {
+            boxing::unbox_value(b, ty);
+        }
     }
+
+    /// The descriptor with the result the injector needs.
+    pub(crate) fn cast_desc(&self) -> Option<String> {
+        let end = self.desc.find(')')?;
+        Some(format!("{}{}", &self.desc[..=end], self.cast.as_ref()?))
+    }
+}
+
+/// Whether a handler written with the type `given` can take or return a
+/// value of type `actual`: the same type, or `Object` (or `Object[]`) for a
+/// class (or an array of objects) without a binding.
+pub(crate) fn stands_for(given: &[u8], actual: &[u8]) -> bool {
+    const OBJECT: &[u8] = b"Ljava/lang/Object;";
+    let reference = |t: &[u8]| matches!(t.first(), Some(b'L' | b'['));
+    given == actual
+        || given == OBJECT && reference(actual)
+        || given.strip_prefix(b"[") == Some(OBJECT)
+            && actual.strip_prefix(b"[").is_some_and(reference)
+}
+
+/// [`stands_for`], for each parameter and the result.
+pub(crate) fn desc_stands_for(given: &str, actual: &str) -> bool {
+    let (Ok((p, r)), Ok((q, s))) = (
+        method_types(given.as_bytes()),
+        method_types(actual.as_bytes()),
+    ) else {
+        return false;
+    };
+    p.len() == q.len() && p.iter().zip(&q).all(|(p, q)| stands_for(p, q)) && stands_for(r, s)
+}
+
+/// The cast that a result of a method `given` needs where one of `actual`
+/// is wanted.
+fn result_cast(given: &str, actual: &str) -> Option<String> {
+    let ret = |d: &str| d[d.find(')').map_or(0, |i| i + 1)..].to_owned();
+    Some(ret(actual)).filter(|r| *r != ret(given))
 }
 
 /// The arrays of one element in which handlers get the locals they may
@@ -282,7 +325,7 @@ impl HandlerSink {
                 desc: hdesc,
                 interface,
             } => {
-                if hdesc != desc {
+                if !desc_stands_for(hdesc, desc) {
                     return Err(ErrorKind::Unsupported(format!(
                         "handler {owner}.{name}{hdesc} must have descriptor {desc}"
                     ))
@@ -291,23 +334,30 @@ impl HandlerSink {
                 Ok(Callee {
                     owner: owner.clone(),
                     name: name.clone(),
-                    desc: desc.to_owned(),
+                    desc: hdesc.clone(),
+                    cast: result_cast(hdesc, desc),
                     interface: *interface,
                     locals: Vec::new(),
                 })
             }
             Handler::Native(id) => {
-                if let Some(found) = self.expected.get(id).filter(|d| *d != desc) {
+                // The method is declared as the handler is written.
+                let declared = self.expected.get(id).map_or(desc, |d| d).to_owned();
+                if !desc_stands_for(&declared, desc) {
                     return Err(ErrorKind::HandlerMismatch {
                         handler: id.to_string(),
-                        found: found.clone(),
+                        found: declared,
                         required: desc.to_owned(),
                     }
                     .into());
                 }
-                let key = (id.clone(), desc.to_owned());
+                let cast = result_cast(&declared, desc);
+                let key = (id.clone(), declared.clone());
                 if let Some(&i) = self.by_key.get(&key) {
-                    return Ok(self.callee(i));
+                    return Ok(Callee {
+                        cast,
+                        ..self.callee(i)
+                    });
                 }
                 let name = self.unique_name(&format!("patchit${id}"));
                 let owner = if self.in_target {
@@ -317,7 +367,7 @@ impl HandlerSink {
                             | AccessFlags::NATIVE
                             | AccessFlags::SYNTHETIC,
                         JStr::from(name.clone()),
-                        JStr::from(desc.to_owned()),
+                        JStr::from(declared.clone()),
                     ));
                     self.target.clone()
                 } else {
@@ -326,11 +376,14 @@ impl HandlerSink {
                 self.natives.push(NativeMethod {
                     class: owner,
                     name,
-                    desc: desc.to_owned(),
+                    desc: declared,
                     handler: id.clone(),
                 });
                 self.by_key.insert(key, self.natives.len() - 1);
-                Ok(self.callee(self.natives.len() - 1))
+                Ok(Callee {
+                    cast,
+                    ..self.callee(self.natives.len() - 1)
+                })
             }
         }
     }
@@ -341,6 +394,7 @@ impl HandlerSink {
             owner: n.class.clone(),
             name: n.name.clone(),
             desc: n.desc.clone(),
+            cast: None,
             interface: false,
             locals: Vec::new(),
         }
@@ -377,6 +431,7 @@ impl HandlerSink {
             owner,
             name,
             desc: desc.to_owned(),
+            cast: None,
             interface: false,
             locals: Vec::new(),
         })

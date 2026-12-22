@@ -5,6 +5,7 @@ use std::fmt;
 use patchit_classfile::{AccessFlags, ClassNode, JStr, MethodNode};
 
 use crate::error::{ErrorKind, Result};
+use crate::handler::desc_stands_for;
 
 /// A possibly partial reference to a field or a method, used both to pick
 /// target methods and to match `invoke*`/field instructions.
@@ -28,6 +29,10 @@ pub struct MemberRef {
     pub name: Option<String>,
     /// A full descriptor, or `(params)` to match any return type.
     pub desc: Option<String>,
+    /// The descriptor comes from a handler's signature: where no target
+    /// method has it, `Object` in it stands for any class and `Object[]`
+    /// for any array of objects.
+    pub loose: bool,
 }
 
 impl MemberRef {
@@ -42,6 +47,7 @@ impl MemberRef {
             owner: None,
             name: Some(name.to_owned()),
             desc: desc.map(str::to_owned),
+            loose: false,
         }
     }
 
@@ -51,6 +57,7 @@ impl MemberRef {
             owner: Some(owner.replace('.', "/")),
             name: Some(name.to_owned()),
             desc: Some(desc.to_owned()),
+            loose: false,
         }
     }
 
@@ -103,7 +110,14 @@ impl MemberRef {
             owner,
             name: (!name.is_empty() && name != "*").then(|| name.to_owned()),
             desc: desc.map(str::to_owned),
+            loose: false,
         })
+    }
+
+    /// Sets [`loose`](Self::loose).
+    pub fn loose(mut self) -> Self {
+        self.loose = true;
+        self
     }
 
     /// Whether a member with this owner, name and descriptor matches.
@@ -134,6 +148,21 @@ impl MemberRef {
         }
         .matches(&JStr::new(""), &method.name, &method.desc)
     }
+
+    /// See [`loose`](Self::loose).
+    fn matches_loosely(&self, method: &MethodNode<'_>) -> bool {
+        let Some(given) = &self.desc else {
+            return false;
+        };
+        let actual = method.desc.to_string();
+        // Without a return type, any will do.
+        let ret = match given.ends_with(')') {
+            true => &actual[actual.find(')').map_or(0, |i| i + 1)..],
+            false => "",
+        };
+        self.name.as_ref().is_none_or(|n| method.name == **n)
+            && desc_stands_for(&format!("{given}{ret}"), &actual)
+    }
 }
 
 /// Indices of the methods of `class` that `target` selects. A compiler
@@ -145,6 +174,14 @@ pub(crate) fn select_methods(class: &ClassNode<'_>, target: &MemberRef) -> Vec<u
     let mut found: Vec<usize> = (0..class.methods.len())
         .filter(|&i| target.matches_method(&class.methods[i]))
         .collect();
+    if target.loose && found.iter().all(|&i| is_bridge(i)) {
+        let loose = (0..class.methods.len())
+            .filter(|&i| !is_bridge(i) && target.matches_loosely(&class.methods[i]));
+        let mut loose = loose.peekable();
+        if loose.peek().is_some() {
+            found = loose.collect();
+        }
+    }
     if found.iter().any(|&i| !is_bridge(i)) {
         found.retain(|&i| !is_bridge(i));
     }

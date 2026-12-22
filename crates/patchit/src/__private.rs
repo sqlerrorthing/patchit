@@ -89,7 +89,7 @@ pub fn selector(
             text.push_str(r);
         }
     }
-    Ok(MemberRef::parse(&text)?)
+    Ok(MemberRef::parse(&text)?.loose())
 }
 
 /// The selector for a method resolved to its runtime `name`: with its
