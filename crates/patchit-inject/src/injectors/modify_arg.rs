@@ -38,6 +38,10 @@ impl Injector for ModifyArg {
         "modify_arg"
     }
 
+    fn takes_operands(&self) -> bool {
+        true
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
             let Some(Insn::Method { desc, .. } | Insn::InvokeDynamic { desc, .. }) = cx.insn(h)

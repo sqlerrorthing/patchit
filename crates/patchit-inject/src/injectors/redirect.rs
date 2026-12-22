@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::handler::Handler;
-use crate::injector::{InjectContext, Injector, InsnHandle};
+use crate::injector::{InjectContext, Injector, InsnHandle, Replaces};
 
 use super::operand::{replace, replaceable};
 
@@ -56,6 +56,14 @@ impl Injector for Redirect {
 
     fn uses_this(&self) -> bool {
         self.with_this
+    }
+
+    fn takes_operands(&self) -> bool {
+        true
+    }
+
+    fn replaces(&self) -> Replaces {
+        Replaces::Target
     }
 
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {

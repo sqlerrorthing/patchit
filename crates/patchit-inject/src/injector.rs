@@ -47,6 +47,31 @@ pub trait Injector: fmt::Debug + Send + Sync {
     fn uses_this(&self) -> bool {
         false
     }
+
+    /// Whether the injector works with the operands of its targets, so that
+    /// each must be one instruction that takes them all.
+    fn takes_operands(&self) -> bool {
+        false
+    }
+
+    /// What of the original code is gone after the injection. An injector
+    /// that replaces its target runs after the other injections of the patch
+    /// with the same [`order`](crate::Injection::order), which may need the
+    /// target, in whatever order they were added.
+    fn replaces(&self) -> Replaces {
+        Replaces::Nothing
+    }
+}
+
+/// See [`Injector::replaces`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaces {
+    /// Code is only added.
+    Nothing,
+    /// The target instruction.
+    Target,
+    /// The whole method. The order relative to such an injection is kept.
+    Body,
 }
 
 /// A stable reference to a point in a method body.
@@ -358,6 +383,18 @@ impl<'c, 'a> InjectContext<'c, 'a> {
         let mut callee = self.shared.sink.resolve(self.class, handler, &desc)?;
         callee.locals.clone_from(&self.locals);
         Ok(callee)
+    }
+
+    /// Generates a static method for the injected code, in the class or,
+    /// where that may not get members, in its bridge class. `name` is made
+    /// unique. The body may only use what the bridge can access.
+    pub(crate) fn helper(
+        &mut self,
+        name: &str,
+        desc: &str,
+        body: impl FnOnce(&mut CodeBuilder<'_, 'static>),
+    ) -> Result<Callee> {
+        self.shared.sink.helper(self.class, name, desc, body)
     }
 
     /// The slot of the local variable `selector` picks right before the

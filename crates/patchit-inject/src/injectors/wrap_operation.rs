@@ -2,7 +2,7 @@ use patchit_classfile::{CodeBuilder, Constant, Handle, HandleKind, Insn, Opcode}
 
 use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
-use crate::injector::{InjectContext, Injector, InsnHandle};
+use crate::injector::{InjectContext, Injector, InsnHandle, Replaces};
 use crate::point::ArrayOp;
 use crate::runtime::{OPERATION, OPERATION_BOOTSTRAP};
 
@@ -184,6 +184,14 @@ impl Injector for WrapOperation {
 
     fn uses_this(&self) -> bool {
         self.with_this
+    }
+
+    fn takes_operands(&self) -> bool {
+        true
+    }
+
+    fn replaces(&self) -> Replaces {
+        Replaces::Target
     }
 
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {

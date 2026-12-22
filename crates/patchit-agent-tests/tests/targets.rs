@@ -30,6 +30,9 @@ const EXPECTED: &[&str] = &[
     "Creates = a-1 [[in]31]33 (one)two2 null b6v caught",
     "CtorCall = super",
     "Dynamic = hp_3/90;hp_2/90;hp_1/90; 7b 8,bb c? a11. <11><21><21> r t R ",
+    "Old = hp_3/90!;hp_2/90!;hp_1/90!; 101cfalse0.52.57s!null1.5 <ONE!false><S!true> \
+     (11[2]) 1? a11.z a71v t33 s511 1h2",
+    "OldInterface_ = i11",
     "Mutable = 1 true-1b-2-0.51.0E103s!1099511627776 2 12 24 3",
     "Elements = 742 2007 [5, 2, 3] [51, 22, 33] <b>1 -3 [[1, 18], [3, 4]] false6 31 caught",
     "Statics = 15,20,2004",
@@ -56,9 +59,15 @@ const REFUSED: &[(&str, &str)] = &[
 fn compile(home: &Path, test: &str) -> PathBuf {
     let out = std::env::temp_dir().join(format!("patchit-targets-{test}-{}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
-    for (debug, file) in [("-g:lines", "Main.java"), ("-g", "Debug.java")] {
+    for (release, debug, file) in [
+        ("8", "-g:lines", "Old.java"),
+        ("17", "-g:lines", "Main.java"),
+        ("17", "-g", "Debug.java"),
+    ] {
         let st = command(home, "javac")
-            .args(["--release", "17", debug, "-d"])
+            .args(["--release", release, debug, "-nowarn", "-d"])
+            .arg(&out)
+            .arg("-cp")
             .arg(&out)
             .arg(
                 Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -9,7 +9,7 @@
 //! new("com/x/Foo") | new("Lcom/x/Foo;<init>(I)V")
 //! invokedynamic | invokedynamic("run()Ljava/lang/Runnable;")
 //! lambda("java/lang/Runnable", method = "Lcom/x/Hud;draw")   // both optional
-//! concat                                     // "a" + b, compiled for Java 9 or later
+//! concat                                     // "a" + b
 //! constant(int = 20)                         // int | long | float | double | string | class, or `null`
 //! load(index = 3) | store(type = "I")
 //! jump(opcode = ifeq) | opcode(opcode = athrow)

@@ -73,6 +73,10 @@ impl Injector for ModifyArgs {
         self.with_this
     }
 
+    fn takes_operands(&self) -> bool {
+        true
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
             let desc = match cx.insn(h) {
