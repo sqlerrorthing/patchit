@@ -1,17 +1,18 @@
 //! The class transformer: bytes in, patched bytes (and extra classes) out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
 use patchit_classfile::hierarchy::{Chain, NoHierarchy};
-use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, Label};
+use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, JStr, Label};
 
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::handler::{HandlerSink, NativeMethod, NativePlacement};
 use crate::injector::{Anchors, InjectContext, InsnHandle, Shared};
+use crate::member::select_methods;
 use crate::patch::Patch;
-use crate::point::PointContext;
+use crate::point::{CtorHead, InjectionPoint, PointContext};
 
 /// Suffix of bridge class names (see [`crate::handler`]).
 pub const DEFAULT_BRIDGE_SUFFIX: &str = "$patchit$Bridge";
@@ -130,6 +131,22 @@ pub struct TransformOutput {
     pub warnings: Vec<String>,
 }
 
+/// A patch that could not be applied to a class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedPatch {
+    /// Its [`name`](Patch::name).
+    pub patch: String,
+    pub error: Error,
+}
+
+/// The result of [`Transformer::transform_isolated`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IsolatedOutput {
+    /// `None` if no patch targets the class or none could be applied.
+    pub output: Option<TransformOutput>,
+    pub failed: Vec<FailedPatch>,
+}
+
 /// Holds patches and applies them to classes. Cheap to share between
 /// threads (`&Transformer` is all `transform` needs).
 #[derive(Debug, Default, Clone)]
@@ -170,24 +187,72 @@ impl Transformer {
         self.by_target.keys().map(String::as_str)
     }
 
+    /// The patches that target the class in `bytes`, in the order they
+    /// apply.
+    fn matching(&self, bytes: &[u8]) -> Result<Vec<&Patch>> {
+        let name = ClassFile::parse(bytes)?.name()?.to_string();
+        let Some(indices) = self.by_target.get(&name) else {
+            return Ok(Vec::new());
+        };
+        let mut patches: Vec<(usize, &Patch)> =
+            indices.iter().map(|&i| (i, &*self.patches[i])).collect();
+        patches.sort_by_key(|(i, p)| (p.priority, *i));
+        Ok(patches.into_iter().map(|(_, p)| p).collect())
+    }
+
     /// Applies every patch that targets the class in `bytes`. Returns
-    /// `None` if no patch targets it.
+    /// `None` if no patch targets it. If any of them fails, the whole
+    /// transformation does; see
+    /// [`transform_isolated`](Self::transform_isolated).
     pub fn transform(
         &self,
         bytes: &[u8],
         env: &TransformEnv<'_>,
     ) -> Result<Option<TransformOutput>> {
-        let view = ClassFile::parse(bytes)?;
-        let name = view.name()?.to_string();
-        let Some(indices) = self.by_target.get(&name) else {
+        let patches = self.matching(bytes)?;
+        if patches.is_empty() {
             return Ok(None);
-        };
-        let mut patches: Vec<(usize, &Patch)> =
-            indices.iter().map(|&i| (i, &*self.patches[i])).collect();
-        patches.sort_by_key(|(i, p)| (p.priority, *i));
-        let patches: Vec<&Patch> = patches.into_iter().map(|(_, p)| p).collect();
+        }
         let mut class = ClassNode::parse(bytes)?;
         apply(&mut class, &patches, env).map(Some)
+    }
+
+    /// Like [`transform`](Self::transform), but a patch that fails is left
+    /// out and reported in [`IsolatedOutput::failed`], and the others still
+    /// apply. A patch is applied as a whole or not at all; of two that
+    /// conflict, the one that applies first stays. `Err` means the class
+    /// file itself cannot be read.
+    pub fn transform_isolated(
+        &self,
+        bytes: &[u8],
+        env: &TransformEnv<'_>,
+    ) -> Result<IsolatedOutput> {
+        let patches = self.matching(bytes)?;
+        let mut out = IsolatedOutput::default();
+        if patches.is_empty() {
+            return Ok(out);
+        }
+        if let Ok(o) = apply(&mut ClassNode::parse(bytes)?, &patches, env) {
+            out.output = Some(o);
+            return Ok(out);
+        }
+        // Find the culprits: add the patches one by one, from a fresh copy
+        // of the class each time.
+        let mut good: Vec<&Patch> = Vec::new();
+        for p in patches {
+            good.push(p);
+            match apply(&mut ClassNode::parse(bytes)?, &good, env) {
+                Ok(o) => out.output = Some(o),
+                Err(error) => {
+                    good.pop();
+                    out.failed.push(FailedPatch {
+                        patch: p.name.clone(),
+                        error,
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -213,6 +278,34 @@ fn members(class: &ClassNode<'_>) -> HashSet<MemberKey> {
     fields.chain(methods).collect()
 }
 
+/// Whether `class` is a subtype of `ty`, as far as the verifier cares: it
+/// accepts any object as an interface. Unknown classes count as fitting.
+fn fits(class: &ClassNode<'_>, ty: &str, hierarchy: &dyn ClassHierarchy) -> bool {
+    if ty == "java/lang/Object" || class.name == ty {
+        return true;
+    }
+    if hierarchy
+        .class_info(&JStr::new(ty))
+        .is_none_or(|i| i.is_interface)
+    {
+        return true;
+    }
+    let mut next = class.super_name.as_ref().map(|s| s.to_string());
+    while let Some(name) = next {
+        if name == ty {
+            return true;
+        }
+        if name == "java/lang/Object" {
+            return false;
+        }
+        match hierarchy.class_info(&JStr::new(&name)) {
+            Some(i) => next = i.super_name.map(|s| s.to_string()),
+            None => return true,
+        }
+    }
+    false
+}
+
 /// Applies `patches`, in the given order, to an already parsed class.
 /// [`Transformer::transform`] is the usual entry point; this one is for
 /// callers that keep their own patch lists.
@@ -230,6 +323,11 @@ pub fn apply(
         can_add_members: env.can_add_members,
         runtime: Default::default(),
     };
+    for p in patches {
+        for (id, desc) in &p.natives {
+            shared.sink.expected.insert(id.clone(), desc.clone());
+        }
+    }
     let mut anchors: HashMap<usize, Anchors> = HashMap::new();
     let mut touched: HashSet<usize> = HashSet::new();
     let mut applied = Vec::new();
@@ -241,6 +339,14 @@ pub fn apply(
             injection: None,
             method: None,
         };
+        if let Some(t) = &patch.this_type {
+            if !fits(class, t, env.hierarchy) {
+                return Err(Error::new(ErrorKind::Unsupported(format!(
+                    "handlers take the target as {t}, which is not a super class of it"
+                )))
+                .fill(&loc));
+            }
+        }
         let mut order: Vec<usize> = (0..patch.injections.len()).collect();
         order.sort_by_key(|&i| (patch.injections[i].order, i));
 
@@ -250,11 +356,13 @@ pub fn apply(
             let inj = &patch.injections[ii];
             loc.injection = Some(inj.name.clone());
             let mut total = 0;
-            for mi in 0..class.methods.len() {
+            let selected: BTreeSet<usize> = inj
+                .methods
+                .iter()
+                .flat_map(|s| select_methods(class, s))
+                .collect();
+            for mi in selected {
                 let m = &class.methods[mi];
-                if !inj.methods.iter().any(|s| s.matches_method(m)) {
-                    continue;
-                }
                 let method_name = format!("{}{}", m.name, m.desc);
                 let Some(code) = &m.code else {
                     shared
@@ -277,6 +385,21 @@ pub fn apply(
                 }
                 found.sort_unstable();
                 found.dedup();
+                if inj.injector.uses_this() && m.name == "<init>" {
+                    let mut body = Vec::new();
+                    CtorHead.find(&cx, &mut body)?;
+                    if let (Some(first), Some(body)) = (found.first(), body.first()) {
+                        if first < body {
+                            return Err(Error::new(ErrorKind::Unsupported(
+                                "the handler takes the target instance, which does not exist \
+                                 before the constructor calls super(..): use ctor_head instead \
+                                 of head, or a handler without `self`"
+                                    .into(),
+                            ))
+                            .fill(&mloc));
+                        }
+                    }
+                }
                 let a = anchors.entry(mi).or_default();
                 let code = class.methods[mi].code.as_mut().unwrap();
                 let mut handles: Vec<InsnHandle> =
@@ -337,6 +460,7 @@ pub fn apply(
                 anchors: anchors.get_mut(&mi).unwrap(),
                 shared: &mut shared,
                 location: &mloc,
+                this_type: patch.this_type.as_deref(),
             };
             inj.injector
                 .inject(&mut cx, &handles)

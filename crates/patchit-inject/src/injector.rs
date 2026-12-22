@@ -35,6 +35,14 @@ pub trait Injector: fmt::Debug + Send + Sync {
     fn name(&self) -> &str;
 
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()>;
+
+    /// Whether the injected code loads the target instance. The transformer
+    /// then rejects points of a constructor before its `super(...)` call,
+    /// where the instance is uninitialized and the JVM would refuse to load
+    /// the class.
+    fn uses_this(&self) -> bool {
+        false
+    }
 }
 
 /// A stable reference to a point in a method body.
@@ -102,6 +110,7 @@ pub struct InjectContext<'c, 'a> {
     pub(crate) anchors: &'c mut Anchors,
     pub(crate) shared: &'c mut Shared,
     pub(crate) location: &'c Location,
+    pub(crate) this_type: Option<&'c str>,
 }
 
 impl<'c, 'a> InjectContext<'c, 'a> {
@@ -154,10 +163,13 @@ impl<'c, 'a> InjectContext<'c, 'a> {
         Ok((params.into_iter().map(s).collect(), s(ret)))
     }
 
-    /// The descriptor of the target class as a reference type
-    /// (`Lcom/x/Foo;`).
+    /// The type handlers take the target instance as (`Lcom/x/Foo;`): the
+    /// target class, or [`Patch::this_type`](crate::Patch::this_type).
     pub fn class_type(&self) -> String {
-        format!("L{};", self.class.name)
+        match self.this_type {
+            Some(t) => format!("L{t};"),
+            None => format!("L{};", self.class.name),
+        }
     }
 
     /// Where the current injection is applied, for error messages.

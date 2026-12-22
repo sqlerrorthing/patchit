@@ -1,8 +1,10 @@
 //! Patches and injections: the declarative description of what to change
 //! (Mixin's mixin class and its annotated handler methods).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::handler::HandlerId;
 use crate::injector::Injector;
 use crate::member::MemberRef;
 use crate::point::At;
@@ -36,6 +38,11 @@ pub struct Patch {
     /// Fields of the targets whose `final` is dropped (Mixin's
     /// `@Mutable`), by runtime name. See [`Patch::mutable`].
     pub mutable: Vec<String>,
+    /// The type handlers take the target instance as; see
+    /// [`Patch::this_type`].
+    pub this_type: Option<String>,
+    /// Descriptors of native handlers; see [`Patch::native`].
+    pub natives: HashMap<HandlerId, String>,
 }
 
 impl Patch {
@@ -47,6 +54,8 @@ impl Patch {
             injections: Vec::new(),
             fields: Vec::new(),
             mutable: Vec::new(),
+            this_type: None,
+            natives: HashMap::new(),
         }
     }
 
@@ -80,6 +89,22 @@ impl Patch {
     /// the code that reads them by `javac` and cannot be changed this way.
     pub fn mutable(mut self, name: &str) -> Self {
         self.mutable.push(name.to_owned());
+        self
+    }
+
+    /// Handlers take the target instance as this class (internal name)
+    /// instead of the target itself: a common super type of several targets,
+    /// or `java/lang/Object`. It must be a super type of every target.
+    pub fn this_type(mut self, class: &str) -> Self {
+        self.this_type = Some(class.replace('.', "/"));
+        self
+    }
+
+    /// Declares the descriptor of the Rust function behind a native handler,
+    /// so that a handler that does not fit its target is an error of this
+    /// patch when the class is transformed.
+    pub fn native(mut self, handler: HandlerId, desc: impl Into<String>) -> Self {
+        self.natives.insert(handler, desc.into());
         self
     }
 

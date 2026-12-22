@@ -132,6 +132,10 @@ impl Injector for WrapOperation {
         "wrap_operation"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         if cx.class().major_version < 51 {
             return Err(ErrorKind::Unsupported(

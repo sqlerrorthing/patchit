@@ -166,6 +166,10 @@ impl Injector for ModifyVariable {
         "modify_variable"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let ty = self.local.ty.clone();
         let loads = cx.this_and_args(self.with_this, self.with_args)?;

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use patchit_classfile::{JStr, MethodNode};
+use patchit_classfile::{AccessFlags, ClassNode, JStr, MethodNode};
 
 use crate::error::{ErrorKind, Result};
 
@@ -134,6 +134,21 @@ impl MemberRef {
         }
         .matches(&JStr::new(""), &method.name, &method.desc)
     }
+}
+
+/// Indices of the methods of `class` that `target` selects. A compiler
+/// generated bridge (`Object get()` next to `String get()`) only forwards to
+/// the real method, so it is left out when a method that is not a bridge
+/// matches too; a descriptor that names the bridge still selects it.
+pub(crate) fn select_methods(class: &ClassNode<'_>, target: &MemberRef) -> Vec<usize> {
+    let is_bridge = |i: usize| class.methods[i].access.contains(AccessFlags::BRIDGE);
+    let mut found: Vec<usize> = (0..class.methods.len())
+        .filter(|&i| target.matches_method(&class.methods[i]))
+        .collect();
+    if found.iter().any(|&i| !is_bridge(i)) {
+        found.retain(|&i| !is_bridge(i));
+    }
+    found
 }
 
 impl fmt::Display for MemberRef {

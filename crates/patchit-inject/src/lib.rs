@@ -124,7 +124,7 @@ pub use patch::{DEFAULT_PRIORITY, Injection, Patch};
 pub use point::{At, InjectionPoint, PointContext, Shift, Slice};
 pub use registry::{AtSpec, PointFactory, PointRegistry};
 pub use transformer::{
-    Applied, DEFAULT_BRIDGE_SUFFIX, GeneratedClass, TransformEnv, TransformOutput, Transformer,
-    apply,
+    Applied, DEFAULT_BRIDGE_SUFFIX, FailedPatch, GeneratedClass, IsolatedOutput, TransformEnv,
+    TransformOutput, Transformer, apply,
 };
 pub use unique::{FieldInit, UniqueField};

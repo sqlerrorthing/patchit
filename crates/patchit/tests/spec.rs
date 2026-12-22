@@ -1,9 +1,9 @@
 //! What the macros lower to, checked without a JVM.
 
+use patchit::Mixins;
 use patchit::classfile::{AccessFlags as A, ClassBuilder, Hierarchy};
-use patchit::inject::TransformEnv;
+use patchit::inject::{ErrorKind, TransformEnv};
 use patchit::prelude::*;
-use patchit::{Error, Mixins};
 
 patchit::java_class! { pub Demo => demo.Demo }
 
@@ -112,19 +112,17 @@ fn a_signature_that_does_not_fit_is_refused() {
     let mut mixins = Mixins::new();
     mixins.add::<Bad>().unwrap();
     let h = Hierarchy::new();
-    let out = mixins
+    let env = TransformEnv::define(&h);
+    let err = mixins
         .transformer()
-        .transform(&demo_class(), &TransformEnv::define(&h))
-        .unwrap()
-        .unwrap();
-    match mixins.check(&out.natives) {
-        Err(Error::DescriptorMismatch {
-            handler_desc,
-            method_desc,
-            ..
-        }) => {
-            assert_eq!(handler_desc, "(Ldemo/Demo;J)V");
-            assert_eq!(method_desc, "(Ldemo/Demo;I)V");
+        .transform(&demo_class(), &env)
+        .unwrap_err();
+    match err.kind {
+        ErrorKind::HandlerMismatch {
+            found, required, ..
+        } => {
+            assert_eq!(found, "(Ldemo/Demo;J)V");
+            assert_eq!(required, "(Ldemo/Demo;I)V");
         }
         other => panic!("{other:?}"),
     }

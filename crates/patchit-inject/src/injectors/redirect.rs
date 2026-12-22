@@ -90,6 +90,10 @@ impl Injector for Redirect {
         "redirect"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let this = (self.with_this && !cx.is_static()).then(|| cx.class_type());
         for &h in targets {

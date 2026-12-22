@@ -1,0 +1,20 @@
+[package]
+name = "patchit-agent-tests"
+description = "Tests of mixins against many kinds of targets, on load and attached"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `rlib` too, so that `cargo test` builds the library for the tests.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+patchit = { path = "../patchit" }
+
+[lints.rust]
+missing_debug_implementations = "warn"

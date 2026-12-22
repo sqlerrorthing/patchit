@@ -53,9 +53,13 @@ pub fn compile(home: &Path, test: &str) -> PathBuf {
 /// the profile directory (the parent of `deps` or `build` above the test
 /// binary) and take the newest.
 pub fn agent_lib() -> PathBuf {
+    lib_named("patchit_agent_example")
+}
+
+pub fn lib_named(crate_name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let name = format!(
-        "{}patchit_agent_example{}",
+        "{}{crate_name}{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );

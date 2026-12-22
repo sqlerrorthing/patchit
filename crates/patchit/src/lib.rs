@@ -91,7 +91,9 @@
 //!
 //! Handler parameters and return values are Java types: primitives
 //! (`i32` = `int`, `bool` = `boolean`, `u16` = `char`, ...), the reference
-//! types of the [`jni`] crate (`JObject`, `JString`, ...) and bindings
+//! types of the [`jni`] crate (`JObject`, `JString`, ...), arrays
+//! (`JIntArray` = `int[]`, `JObjectArray<JString>` = `String[]`,
+//! `JObjectArray<JIntArray>` = `int[][]`) and bindings
 //! declared with [`java_class!`] (a thin layer over
 //! [`jni::bind_java_type!`]). A type can be used in a handler if it
 //! implements [`JavaType`], [`FromJni`] (parameters) or [`IntoJni`] (return
@@ -193,7 +195,11 @@ pub mod prelude {
         CallbackInfo, CallbackInfoReturnable, Global, Operation, java_class, mixin, mixin_impl,
     };
     pub use jni::Env;
-    pub use jni::objects::{JClass, JObject, JString, JThrowable};
+    pub use jni::objects::{
+        JBooleanArray, JByteArray, JCharArray, JDoubleArray, JFloatArray, JIntArray, JLongArray,
+        JShortArray,
+    };
+    pub use jni::objects::{JClass, JObject, JObjectArray, JString, JThrowable};
     pub use jni::sys::{jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jshort};
 }
 

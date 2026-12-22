@@ -80,6 +80,10 @@ impl Injector for Inject {
         "inject"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let (_, ret) = cx.signature()?;
         let loads = cx.this_and_args(self.with_this, self.with_args)?;

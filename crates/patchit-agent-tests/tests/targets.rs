@@ -1,0 +1,122 @@
+//! Runs `java/t` with the mixins of this crate, patched on load
+//! (`-agentpath`) and in a running JVM (`jcmd JVMTI.agent_load`).
+
+#[path = "../../patchit-agent-example/tests/common/mod.rs"]
+mod common;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use common::{command, java_home, lib_named};
+
+const EXPECTED: &[&str] = &[
+    "MultiA = 15",
+    "MultiB = 25",
+    "NotSub = 1",
+    "Shared = 11,1",
+    "CtorHead = 1",
+    "CtorBody = 51",
+    "CovariantReturn = patched real",
+    "CovariantCount = 1",
+    "BridgeOnly = 1",
+    "Generated = 8",
+    "Arrays_ = 306 [7, 8] z-b [[1], [9, 3]] [4]",
+];
+
+/// Mixins that must be refused, with part of the reason.
+const REFUSED: &[(&str, &str)] = &[
+    ("NotSubMixin", "not a super class"),
+    ("SharedTypo", "expected at least 1 injection(s), found 0"),
+    ("SharedMismatch", "has descriptor (J)J, but (I)I is needed"),
+    ("CtorHeadMixin", "use ctor_head"),
+];
+
+fn compile(home: &Path, test: &str) -> PathBuf {
+    let out = std::env::temp_dir().join(format!("patchit-targets-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    let st = command(home, "javac")
+        .args(["--release", "17", "-d"])
+        .arg(&out)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("java/t/Main.java"))
+        .status()
+        .unwrap();
+    assert!(st.success(), "javac failed");
+    out
+}
+
+fn check(stdout: &str, stderr: &str) {
+    let got: Vec<&str> = stdout.lines().filter(|l| l.contains(" = ")).collect();
+    assert_eq!(got, EXPECTED, "stderr:\n{stderr}");
+    for (mixin, why) in REFUSED {
+        assert!(
+            stderr
+                .lines()
+                .any(|l| l.contains(&format!("{mixin} is not applied")) && l.contains(why)),
+            "{mixin}: {why} not in\n{stderr}"
+        );
+    }
+    let refused: std::collections::BTreeSet<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("[patchit] error"))
+        .collect();
+    assert_eq!(refused.len(), REFUSED.len(), "{stderr}");
+}
+
+#[test]
+fn on_load() {
+    let Some(home) = java_home() else {
+        eprintln!("skipping: no JDK found (set JAVA_HOME)");
+        return;
+    };
+    let classes = compile(&home, "load");
+    let out = command(&home, "java")
+        .arg("-Xverify:all")
+        .arg(format!(
+            "-agentpath:{}",
+            lib_named("patchit_agent_tests").display()
+        ))
+        .arg("-cp")
+        .arg(&classes)
+        .arg("t.Main")
+        .output()
+        .unwrap();
+    check(
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn attached() {
+    let Some(home) = java_home() else {
+        eprintln!("skipping: no JDK found (set JAVA_HOME)");
+        return;
+    };
+    let classes = compile(&home, "attach");
+    let mut child = command(&home, "java")
+        .args(["-Xverify:all", "-XX:+EnableDynamicAgentLoading", "-cp"])
+        .arg(&classes)
+        .args(["t.Main", "wait"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    let pid = ready.trim().strip_prefix("READY ").expect("READY <pid>");
+    let st = command(&home, "jcmd")
+        .args([pid, "JVMTI.agent_load"])
+        .arg(lib_named("patchit_agent_tests"))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "jcmd failed");
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let mut rest = String::new();
+    stdout.read_to_string(&mut rest).unwrap();
+    let out = child.wait_with_output().unwrap();
+    check(&rest, &String::from_utf8_lossy(&out.stderr));
+}
