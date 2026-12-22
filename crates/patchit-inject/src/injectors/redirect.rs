@@ -1,8 +1,9 @@
 use crate::error::Result;
 use crate::handler::Handler;
-use crate::injector::{InjectContext, Injector, InsnHandle, Replaces};
+use crate::injector::{InjectContext, Injector, InsnHandle};
 
-use super::operand::{replace, replaceable};
+use super::operand::replaceable;
+use super::replacement::Step;
 
 /// Replaces a method call, a field access or the creation of an object with
 /// a handler call (Mixin's `@Redirect`).
@@ -28,7 +29,8 @@ use super::operand::{replace, replaceable};
 /// The point of an object creation is its `new`
 /// ([`At::new_instance`](crate::At::new_instance)) or its constructor call;
 /// `super(..)` and `this(..)` calls cannot be redirected. Two redirects of
-/// the same instruction are a conflict.
+/// the same instruction are a conflict, but a
+/// [`WrapOperation`](super::WrapOperation) of any patch can wrap it.
 #[derive(Debug, Clone)]
 pub struct Redirect {
     pub handler: Handler,
@@ -62,10 +64,6 @@ impl Injector for Redirect {
         true
     }
 
-    fn replaces(&self) -> Replaces {
-        Replaces::Target
-    }
-
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let this = (self.with_this && !cx.is_static()).then(|| cx.class_type());
         for &h in targets {
@@ -77,11 +75,8 @@ impl Injector for Redirect {
                 op.result
             );
             let callee = cx.handler(&self.handler, &desc)?;
-            let mut b = replace(cx, h)?;
-            if this.is_some() {
-                b.aload(0);
-            }
-            callee.emit(&mut b);
+            let with_this = this.is_some();
+            cx.redirect(h, op, Step { callee, with_this })?;
         }
         Ok(())
     }

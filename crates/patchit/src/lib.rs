@@ -150,15 +150,17 @@
 //! keys, and with `at = load` / `at = store` acts on the loads or stores of
 //! that variable; at other points it changes the variable itself. A handler
 //! of any injector can change a local it takes by `&mut`: `#[local] hp: &mut
-//! i32`. The new value is stored when the handler returns, and not if it
-//! throws.
+//! i32`. The new value is stored when the handler returns (a wrap it calls
+//! until then still sees the old one), and not if it throws.
 //!
 //! The MixinExtras injectors (`wrap_operation`, `modify_expression_value`,
-//! `wrap_with_condition`, `modify_receiver`) chain: several handlers of a
-//! mixin on the same instruction all apply, in order. A `wrap_operation` or
-//! `redirect` is the innermost, wherever it is declared (unless `order`
-//! says otherwise): `modify_arg` changes what it gets, and
-//! `modify_expression_value` what it returned.
+//! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the
+//! same instruction all apply, also those of different mixins. Wraps nest:
+//! the `Operation` of one calls the wrap applied before it, so the mixin
+//! with the highest `priority` is the outermost, and the first one calls
+//! the original or the `redirect` (at most one). The other injectors work
+//! around the wraps, wherever they are declared: `modify_arg` changes what
+//! the outermost gets, and `modify_expression_value` what it returned.
 //!
 //! **Lambdas and string concatenation** (`lambda`, `concat`) are operations
 //! without a receiver, for the injectors that take calls. The operands of

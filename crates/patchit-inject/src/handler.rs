@@ -113,21 +113,18 @@ impl Callee {
     /// Emits loads of [`locals`](Self::locals), then `invokestatic` of this
     /// method, then stores of the locals the handler may change. The other
     /// arguments must be on the stack; the result is left there.
-    pub fn emit<'a>(&self, b: &mut CodeBuilder<'_, 'a>) {
-        let mut cells = Vec::new();
+    pub fn emit(&self, b: &mut CodeBuilder<'_, '_>) {
+        let mut cells = Cells::default();
+        cells.create(b, &self.locals);
         for l in &self.locals {
-            if !l.mutable {
-                b.load(&l.ty, l.slot);
-                continue;
-            }
-            // T[] cell = {local};
-            let (new, _, store) = element_insns(&l.ty);
-            let cell = b.new_local(l.param());
-            b.iconst(1).emit(new).astore(cell);
-            b.aload(cell).iconst(0).load(&l.ty, l.slot);
-            b.emit(Insn::Simple(store)).aload(cell);
-            cells.push((l, cell));
+            cells.load(b, l);
         }
+        self.invoke(b);
+        cells.store(b);
+    }
+
+    /// Only the `invokestatic`.
+    pub(crate) fn invoke(&self, b: &mut CodeBuilder<'_, '_>) {
         b.emit(Insn::Method {
             op: Opcode::Invokestatic,
             owner: JStr::from(self.owner.clone()),
@@ -135,10 +132,50 @@ impl Callee {
             desc: JStr::from(self.desc.clone()),
             interface: self.interface,
         });
-        for (l, cell) in cells {
+    }
+}
+
+/// The arrays of one element in which handlers get the locals they may
+/// change.
+#[derive(Debug, Default)]
+pub(crate) struct Cells(Vec<(CapturedLocal, u16)>);
+
+impl Cells {
+    fn find(&self, l: &CapturedLocal) -> Option<u16> {
+        let (_, cell) = self.0.iter().find(|(c, _)| c == l)?;
+        Some(*cell)
+    }
+
+    /// Emits the creation of the cells of `locals` that do not exist yet.
+    pub fn create(&mut self, b: &mut CodeBuilder<'_, '_>, locals: &[CapturedLocal]) {
+        for l in locals {
+            if !l.mutable || self.find(l).is_some() {
+                continue;
+            }
+            // T[] cell = {local};
+            let (new, _, store) = element_insns(&l.ty);
+            let cell = b.new_local(l.param());
+            b.iconst(1).emit(new).astore(cell);
+            b.aload(cell).iconst(0).load(&l.ty, l.slot);
+            b.emit(Insn::Simple(store));
+            self.0.push((l.clone(), cell));
+        }
+    }
+
+    /// Pushes what a handler gets for `l`: its cell or its value.
+    pub fn load(&self, b: &mut CodeBuilder<'_, '_>, l: &CapturedLocal) {
+        match self.find(l) {
+            Some(cell) => b.aload(cell),
+            None => b.load(&l.ty, l.slot),
+        };
+    }
+
+    /// Emits stores of the cells into their locals.
+    pub fn store(&self, b: &mut CodeBuilder<'_, '_>) {
+        for (l, cell) in &self.0 {
             // local = (T) cell[0];
             let (_, load, _) = element_insns(&l.ty);
-            b.aload(cell).iconst(0).emit(Insn::Simple(load));
+            b.aload(*cell).iconst(0).emit(Insn::Simple(load));
             if load == Opcode::Aaload {
                 boxing::unbox_value(b, &l.ty);
             }

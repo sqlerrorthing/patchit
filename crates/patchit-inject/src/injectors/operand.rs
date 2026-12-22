@@ -170,6 +170,15 @@ pub(crate) fn replaceable<'a>(
     })
 }
 
+/// The anchor of the instruction that performs the operation at `h`: for an
+/// object creation, that of the constructor call.
+pub(crate) fn operation_anchor(cx: &mut InjectContext<'_, '_>, h: InsnHandle) -> InsnHandle {
+    match creation(cx.code(), cx.index(h)) {
+        Some([_, _, init]) => cx.handle_at(init),
+        None => h,
+    }
+}
+
 /// Removes the operation [`replaceable`] found at `h`. The builder is where
 /// its operands are on the stack.
 pub(crate) fn replace<'c, 'a>(

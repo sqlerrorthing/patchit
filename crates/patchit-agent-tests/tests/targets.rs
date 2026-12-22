@@ -33,6 +33,7 @@ const EXPECTED: &[&str] = &[
     "Old = hp_3/90!;hp_2/90!;hp_1/90!; 101cfalse0.52.57s!null1.5 <ONE!false><S!true> \
      (11[2]) 1? a11.z a71v t33 s511 1h2",
     "OldInterface_ = i11",
+    "Wraps = 1023 101113 <[n]> [(a)]. (c2) 3031 12105 [1-x!] 1011 121 11",
     "Mutable = 1 true-1b-2-0.51.0E103s!1099511627776 2 12 24 3",
     "Elements = 742 2007 [5, 2, 3] [51, 22, 33] <b>1 -3 [[1, 18], [3, 4]] false6 31 caught",
     "Statics = 15,20,2004",

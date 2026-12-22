@@ -18,6 +18,7 @@ use patchit_classfile::{
 
 use crate::error::{ErrorKind, Location, Result};
 use crate::handler::{Callee, Handler, HandlerSink};
+use crate::injectors::Replacement;
 use crate::local::{CapturedLocal, LocalSelector, Slots};
 use crate::transformer::GeneratedClass;
 
@@ -53,25 +54,6 @@ pub trait Injector: fmt::Debug + Send + Sync {
     fn takes_operands(&self) -> bool {
         false
     }
-
-    /// What of the original code is gone after the injection. An injector
-    /// that replaces its target runs after the other injections of the patch
-    /// with the same [`order`](crate::Injection::order), which may need the
-    /// target, in whatever order they were added.
-    fn replaces(&self) -> Replaces {
-        Replaces::Nothing
-    }
-}
-
-/// See [`Injector::replaces`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Replaces {
-    /// Code is only added.
-    Nothing,
-    /// The target instruction.
-    Target,
-    /// The whole method. The order relative to such an injection is kept.
-    Body,
 }
 
 /// A stable reference to a point in a method body.
@@ -99,6 +81,9 @@ pub(crate) struct Anchors {
     /// Anchor -> the label right after its target instruction, before
     /// which [`InjectContext::after`] inserts.
     pub after: HashMap<Label, Label>,
+    /// Handlers that take the place of operations once all patches are
+    /// applied, by the anchor of the operation.
+    pub replacements: Vec<(Label, Replacement)>,
 }
 
 impl Anchors {
@@ -291,6 +276,7 @@ impl<'c, 'a> InjectContext<'c, 'a> {
             .chain(self.anchors.after.values())
             .copied()
             .collect();
+        self.anchors.replacements.clear();
         let code = self.code_mut();
         code.insns
             .retain(|i| matches!(i, Insn::Label(l) if anchors.contains(l)));

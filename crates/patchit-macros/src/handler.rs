@@ -720,11 +720,12 @@ fn expand_handler(
         let ty = infer_lifetimes(&jp.ty);
         let raw = &raw_args[k];
         if jp.cell {
+            let old = format_ident!("__old{}", jp.index);
             converts.push(quote! {
-                let mut #local: #ty = #p::cell_get(&mut *__env, #p::cast(#raw))?;
+                let (mut #local, #old) = #p::cell_get::<#ty>(&mut *__env, #p::cast(#raw))?;
             });
             stores.push(quote! {
-                #p::cell_set::<#ty>(&mut *__env, #p::cast(#raw), #local)?;
+                #p::cell_set::<#ty>(&mut *__env, #p::cast(#raw), #local, #old)?;
             });
             continue;
         }

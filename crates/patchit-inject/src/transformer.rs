@@ -9,9 +9,7 @@ use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, L
 
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::handler::{HandlerSink, NativeMethod, NativePlacement};
-use crate::injector::{
-    Anchors, DynHierarchy, InjectContext, InsnHandle, Replaces, Shared, local_slot,
-};
+use crate::injector::{Anchors, DynHierarchy, InjectContext, InsnHandle, Shared, local_slot};
 use crate::local::CapturedLocal;
 use crate::local::assignable;
 use crate::member::select_methods;
@@ -357,17 +355,6 @@ pub fn apply(
         }
         let mut order: Vec<usize> = (0..patch.injections.len()).collect();
         order.sort_by_key(|&i| (patch.injections[i].order, i));
-        // Among equals, those that replace their targets go last, but not
-        // past one that replaces the method.
-        let mut bodies = 0;
-        order.sort_by_cached_key(|&i| {
-            let replaces = patch.injections[i].injector.replaces();
-            bodies += (replaces == Replaces::Body) as usize;
-            // The injections before, up to and after a new body are groups.
-            let group = 2 * bodies - (replaces == Replaces::Body) as usize;
-            let last = replaces == Replaces::Target;
-            (patch.injections[i].order, group, last, i)
-        });
 
         // Prepare: find and anchor every point of every injection.
         let mut plan: Vec<Planned> = Vec::new();
@@ -570,6 +557,26 @@ pub fn apply(
         class: class_name.clone(),
         ..Default::default()
     };
+
+    // Handlers that take the place of an operation.
+    for (&mi, a) in &mut anchors {
+        let m = &class.methods[mi];
+        let mloc = Location {
+            method: Some(format!("{}{}", m.name, m.desc)),
+            ..loc.clone()
+        };
+        let mut cx = InjectContext {
+            class,
+            method: mi,
+            anchors: a,
+            shared: &mut shared,
+            location: &mloc,
+            this_type: None,
+            hierarchy: DynHierarchy(&h_all),
+            locals: Vec::new(),
+        };
+        crate::injectors::apply_replacements(&mut cx).map_err(|e| e.fill(&mloc))?;
+    }
 
     // Unique fields, initialized right after `super(...)`: before the code
     // injected at CTOR_HEAD, which may read them.
