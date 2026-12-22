@@ -9,7 +9,7 @@ public class Main {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
         "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
-        "Dynamic", "Old", "OldInterface_", "Wraps", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
+        "Dynamic", "Old", "OldInterface_", "Wraps", "Names", "Early", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -259,6 +259,7 @@ class Wraps {
     static int locals(int a) { int b = a + 1; String s = "s"; int r = twice(a); return r + b * 100 + s.length() * 10000; }
     static String varargs(int a) { return String.format("%s-%s", a, "x"); }
     static int array(int[] a) { return a[1]; }
+    static int cloned(int[] a) { int[] b = a.clone(); b[0] = 9; return a[0] * 10 + b[0]; }
     static int around(int a) { return twice(a); }
     static void none() { nothing(1); }
     static int seen;
@@ -268,8 +269,26 @@ class Wraps {
         none();
         return call(1) + " " + w.instance(10) + " " + w.field() + " " + create("a") + " " + concat(1)
             + " " + redirected(1) + " " + locals(1) + " " + varargs(1) + " " + array(new int[] {1, 2})
-            + " " + around(1) + " " + seen;
+            + " " + around(1) + " " + seen + " " + cloned(new int[] {1});
     }
+}
+
+/** Has a field with the name of a unique one, and so does a subclass. */
+class Names {
+    int n = 5;
+    int count() { return n; }
+    static String run() {
+        Names a = new Names(), b = new NamesSub();
+        return a.count() + " " + a.count() + " " + b.count() + " " + a.n + " " + ((NamesSub) b).n;
+    }
+}
+class NamesSub extends Names { int n = 9; }
+
+/** The inner class writes {@code this$0} before {@code super()}. */
+class Early {
+    int k = 4;
+    class In { int get() { return k; } }
+    static String run() { return "" + new Early().new In().get(); }
 }
 
 /** Locals that handlers change. */

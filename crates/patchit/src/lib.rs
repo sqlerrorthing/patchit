@@ -55,6 +55,9 @@
 //! // Self::total(env)?
 //! ```
 //!
+//! In Java the field is called `GameMixin$hits`, so it does not clash with
+//! what the class or a subclass has; `name = ".."` sets another name.
+//!
 //! A class patched while loading gets real fields, set in its constructors
 //! right after `super(...)`. A class that is already loaded cannot get
 //! fields; the values then live in a side table. See [`unique`].

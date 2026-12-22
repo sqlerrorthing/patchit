@@ -37,8 +37,8 @@ fn agentpath() {
         "[patchit] bound 4 native(s) of demo/Game",
         "[patchit] patched demo/Shop (hand-written transforms)",
         "[patchit] bound 2 native(s) of demo/Late",
-        "[patchit] demo/Game: added unique field(s) hits:I, lastBlocked:Ljava/lang/String;",
-        "[patchit] demo/Late: added unique field(s) bonus:I",
+        "[patchit] demo/Game: added unique field(s) GameMixin$hits:I, GameMixin$lastBlocked:Ljava/lang/String;",
+        "[patchit] demo/Late: added unique field(s) LateMixin$bonus:I",
     ] {
         assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
     }
@@ -128,8 +128,8 @@ fn attach_to_running_jvm() {
         "[patchit] patched demo/Late (on load, 1 injection point(s), 2 native(s))",
         // Game was loaded before the agent: its unique fields live in a
         // side table; Late loads afterwards and gets real fields.
-        "[patchit] demo/Game: unique field(s) hits:I, lastBlocked:Ljava/lang/String; kept in a side table",
-        "[patchit] demo/Late: added unique field(s) bonus:I",
+        "[patchit] demo/Game: unique field(s) GameMixin$hits:I, GameMixin$lastBlocked:Ljava/lang/String; kept in a side table",
+        "[patchit] demo/Late: added unique field(s) LateMixin$bonus:I",
         "[patchit] retransformed 2 loaded class(es)",
         // `final` cannot be dropped on retransformation; JNI still writes
         // the instance field (armor=3 in the report).

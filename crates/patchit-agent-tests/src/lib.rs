@@ -750,6 +750,13 @@ impl WrapsInner {
         Ok(original.call(env, (&a, i - 1))? + 10)
     }
 
+    /// The receiver is an array. Here the handler returns it, not a copy.
+    #[wrap_operation(method = "cloned", at = invoke("clone"))]
+    fn cloned(env: &mut Env, a: JIntArray, original: Operation<JObject>) -> Result<JObject> {
+        original.call(env, (&a,))?;
+        Ok(env.new_local_ref(&a)?.into())
+    }
+
     #[wrap_operation(method = "around", at = invoke("twice"))]
     fn around(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
         Ok(original.call(env, (a,))? + 1)
@@ -865,6 +872,39 @@ impl WrapsOuter {
     #[wrap_with_condition(method = "none", at = invoke("nothing"))]
     fn none(a: i32) -> bool {
         a == 1
+    }
+}
+
+patchit::java_class! { pub Names => t.Names }
+
+#[mixin(target = Names)]
+struct NamesMixin {
+    #[unique(default = 0)]
+    n: i32,
+}
+
+#[mixin_impl]
+impl NamesMixin {
+    #[modify_return_value(method = "count")]
+    fn count(&self, env: &mut Env, original: i32) -> Result<i32> {
+        let n = self.n(env)? + 100;
+        self.set_n(env, n)?;
+        Ok(original + n)
+    }
+}
+
+patchit::java_class! { pub Early => t.Early }
+patchit::java_class! { pub EarlyIn => "t.Early$In" }
+
+/// The object cannot be passed to a handler yet.
+#[mixin(target = EarlyIn)]
+struct EarlyMixin;
+
+#[mixin_impl]
+impl EarlyMixin {
+    #[wrap_operation(method = "<init>", at = field("this$0", put))]
+    fn outer(env: &mut Env, owner: EarlyIn, outer: Early, original: Operation<()>) -> Result<()> {
+        Ok(original.call(env, (&owner, &outer))?)
     }
 }
 

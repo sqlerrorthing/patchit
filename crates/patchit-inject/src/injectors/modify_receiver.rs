@@ -4,7 +4,7 @@ use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
 use crate::injector::{InjectContext, Injector, InsnHandle};
 
-use super::operand::{operation, wants_args};
+use super::operand::{operation_at, wants_args};
 
 /// Changes the object a method is called on or whose field is accessed
 /// (MixinExtras' `@ModifyReceiver`).
@@ -77,7 +77,7 @@ impl Injector for ModifyReceiver {
                 Some(Insn::Method { op: Opcode::Invokespecial, owner, .. })
                     if *owner != cx.class().name
             );
-            let op = cx.insn(h).and_then(operation);
+            let op = operation_at(cx, h)?;
             let Some(op) = op.filter(|o| o.has_receiver && !super_call) else {
                 return Err(ErrorKind::UnsupportedTarget {
                     injector: self.name().into(),
