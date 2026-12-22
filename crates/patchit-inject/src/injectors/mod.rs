@@ -31,6 +31,7 @@ mod modify_variable;
 mod operand;
 mod overwrite;
 mod redirect;
+mod replacement;
 mod wrap_operation;
 mod wrap_with_condition;
 
@@ -46,5 +47,6 @@ pub use modify_variable::{LocalAccess, ModifyVariable};
 pub(crate) use operand::constructor_call;
 pub use overwrite::Overwrite;
 pub use redirect::Redirect;
+pub(crate) use replacement::{Replacement, apply as apply_replacements};
 pub use wrap_operation::WrapOperation;
 pub use wrap_with_condition::WrapWithCondition;

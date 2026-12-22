@@ -23,8 +23,17 @@ macro_rules! primitives {
     )*};
 }
 
-/// Reads the variable from its array.
-pub fn cell_get<'local, T: FromJni<'local>>(env: &mut Env<'local>, cell: RawRef) -> Result<T> {
+fn bytes_of<P: Copy>(v: &P) -> &[u8] {
+    // Safety: only called with the primitives above, which have no padding.
+    unsafe { std::slice::from_raw_parts(std::ptr::from_ref(v).cast(), size_of::<P>()) }
+}
+
+/// Reads the variable from its array. The second value is for
+/// [`cell_set`].
+pub fn cell_get<'local, T: FromJni<'local>>(
+    env: &mut Env<'local>,
+    cell: RawRef,
+) -> Result<(T, T::Abi)> {
     let abi: T::Abi = 'v: {
         primitives!(TypeId::of::<T::Abi>(), P => {
             // Safety: the array the patched code made for the type.
@@ -38,23 +47,31 @@ pub fn cell_get<'local, T: FromJni<'local>>(env: &mut Env<'local>, cell: RawRef)
         cast(RawRef::new(array.get_element(env, 0)?.into_raw()))
     };
     // Safety: a value of the variable's type, local to this frame.
-    Ok(unsafe { T::from_abi(env, abi) })
+    Ok((unsafe { T::from_abi(env, abi) }, abi))
 }
 
-/// Writes the variable back to its array. With an exception pending, the
-/// patched code will not read it.
-pub fn cell_set<T: IntoJni>(env: &mut Env<'_>, cell: RawRef, value: T) -> Result<()> {
+/// Writes the variable back to its array, unless it is still `old`: a
+/// handler that wraps another one must not undo what that one changed. With
+/// an exception pending, the patched code will not read it.
+pub fn cell_set<T: IntoJni>(env: &mut Env<'_>, cell: RawRef, value: T, old: T::Abi) -> Result<()> {
     if env.exception_check() {
         return Ok(());
     }
     let abi = value.into_abi();
     primitives!(TypeId::of::<T::Abi>(), P => {
-        // Safety: the array the patched code made for the type.
-        let array = unsafe { JPrimitiveArray::<P>::from_raw(env, cell.as_raw() as _) };
-        array.set_region(env, 0, &[cast::<T::Abi, P>(abi)])?;
+        let (new, old) = (cast::<T::Abi, P>(abi), cast::<T::Abi, P>(old));
+        // Bytes, because `-0.0 == 0.0`.
+        if bytes_of(&new) != bytes_of(&old) {
+            // Safety: the array the patched code made for the type.
+            let array = unsafe { JPrimitiveArray::<P>::from_raw(env, cell.as_raw() as _) };
+            array.set_region(env, 0, &[new])?;
+        }
         return Ok(());
     });
     let raw = cast::<T::Abi, RawRef>(abi);
+    if raw == cast(old) {
+        return Ok(());
+    }
     // Safety: as above; the value is a live reference.
     let (array, value) = unsafe {
         (

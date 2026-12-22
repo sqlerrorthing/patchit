@@ -26,6 +26,8 @@
 //! }
 //! public final class Operation {           // for WrapOperation
 //!     public static Operation of(MethodHandle original);
+//!     // Passes `last` after the operands.
+//!     public static Operation bind(MethodHandle handler, Object[] last);
 //!     public static CallSite bootstrap(Lookup lookup, String name, MethodType type,
 //!         MethodHandle bootstrap, String origName, MethodType origType, Object... args);
 //!     public Object call(Object[] operands) throws Throwable; // boxed; null for void
@@ -55,6 +57,7 @@ pub(crate) const OPERATION_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$L
 
 const STRING: &str = "Ljava/lang/String;";
 const OBJECT: &str = "Ljava/lang/Object;";
+const OBJECTS: &str = "[Ljava/lang/Object;";
 
 /// Generates the class with this internal name, if it is a runtime class.
 pub fn class(name: &str) -> Option<GeneratedClass> {
@@ -177,16 +180,27 @@ fn operation() -> Vec<u8> {
         .version(java_version::V1_8)
         .access(A::PUBLIC | A::FINAL | A::SUPER)
         .field(A::PRIVATE | A::FINAL, "handle", MH)
+        .field(A::PRIVATE | A::FINAL, "last", OBJECTS)
         .method(
             A::PRIVATE,
             "<init>",
-            "(Ljava/lang/invoke/MethodHandle;)V",
+            "(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)V",
             |c| {
                 c.aload(0)
                     .invokespecial("java/lang/Object", "<init>", "()V")
                     .aload(0)
+                    // The operands are passed as they are, also to a method
+                    // with variable arity.
                     .aload(1)
+                    .invokevirtual(
+                        "java/lang/invoke/MethodHandle",
+                        "asFixedArity",
+                        "()Ljava/lang/invoke/MethodHandle;",
+                    )
                     .putfield(op, "handle", MH)
+                    .aload(0)
+                    .aload(2)
+                    .putfield(op, "last", OBJECTS)
                     .return_();
             },
         )
@@ -198,7 +212,30 @@ fn operation() -> Vec<u8> {
                 c.new_(op)
                     .dup()
                     .aload(0)
-                    .invokespecial(op, "<init>", "(Ljava/lang/invoke/MethodHandle;)V")
+                    .iconst(0)
+                    .anewarray("java/lang/Object")
+                    .invokespecial(
+                        op,
+                        "<init>",
+                        "(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)V",
+                    )
+                    .areturn();
+            },
+        )
+        .method(
+            A::PUBLIC | A::STATIC,
+            "bind",
+            "(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Lpatchit/runtime/Operation;",
+            |c| {
+                c.new_(op)
+                    .dup()
+                    .aload(0)
+                    .aload(1)
+                    .invokespecial(
+                        op,
+                        "<init>",
+                        "(Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)V",
+                    )
                     .areturn();
             },
         )
@@ -265,17 +302,79 @@ fn operation() -> Vec<u8> {
             "getHandle",
             "()Ljava/lang/invoke/MethodHandle;",
             |c| {
-                c.aload(0).getfield(op, "handle", MH).areturn();
+                // MethodHandles.insertArguments(handle,
+                //     handle.type().parameterCount() - last.length, last)
+                c.aload(0)
+                    .getfield(op, "handle", MH)
+                    .dup()
+                    .invokevirtual(
+                        "java/lang/invoke/MethodHandle",
+                        "type",
+                        "()Ljava/lang/invoke/MethodType;",
+                    )
+                    .invokevirtual("java/lang/invoke/MethodType", "parameterCount", "()I")
+                    .aload(0)
+                    .getfield(op, "last", OBJECTS)
+                    .arraylength()
+                    .isub()
+                    .aload(0)
+                    .getfield(op, "last", OBJECTS)
+                    .invokestatic(
+                        "java/lang/invoke/MethodHandles",
+                        "insertArguments",
+                        "(Ljava/lang/invoke/MethodHandle;I[Ljava/lang/Object;)\
+                         Ljava/lang/invoke/MethodHandle;",
+                    )
+                    .areturn();
             },
         )
+        // Object[] all = operands;
+        // if (last.length != 0) {
+        //     all = Arrays.copyOf(operands, operands.length + last.length, Object[].class);
+        //     System.arraycopy(last, 0, all, operands.length, last.length);
+        // }
+        // return handle.invokeWithArguments(all);
         .method(
             A::PUBLIC | A::VARARGS,
             "call",
             "([Ljava/lang/Object;)Ljava/lang/Object;",
             |c| {
-                c.aload(0)
-                    .getfield(op, "handle", MH)
+                let invoke = c.new_label();
+                c.aload(1).astore(2);
+                c.aload(0).getfield(op, "last", OBJECTS).arraylength();
+                c.ifeq(invoke)
                     .aload(1)
+                    .aload(1)
+                    .arraylength()
+                    .aload(0)
+                    .getfield(op, "last", OBJECTS)
+                    .arraylength()
+                    .iadd()
+                    .ldc(Constant::Class(OBJECTS.into()))
+                    .invokestatic(
+                        "java/util/Arrays",
+                        "copyOf",
+                        "([Ljava/lang/Object;ILjava/lang/Class;)[Ljava/lang/Object;",
+                    )
+                    .astore(2)
+                    .aload(0)
+                    .getfield(op, "last", OBJECTS)
+                    .iconst(0)
+                    .aload(2)
+                    .aload(1)
+                    .arraylength()
+                    .aload(0)
+                    .getfield(op, "last", OBJECTS)
+                    .arraylength()
+                    .invokestatic(
+                        "java/lang/System",
+                        "arraycopy",
+                        "(Ljava/lang/Object;ILjava/lang/Object;II)V",
+                    )
+                    .place(invoke)
+                    .aload(0)
+                    .getfield(op, "handle", MH)
+                    .aload(2)
                     .invokevirtual(
                         "java/lang/invoke/MethodHandle",
                         "invokeWithArguments",

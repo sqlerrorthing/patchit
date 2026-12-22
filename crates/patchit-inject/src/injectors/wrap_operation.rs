@@ -2,11 +2,12 @@ use patchit_classfile::{CodeBuilder, Constant, Handle, HandleKind, Insn, Opcode}
 
 use crate::error::{ErrorKind, Result};
 use crate::handler::Handler;
-use crate::injector::{InjectContext, Injector, InsnHandle, Replaces};
+use crate::injector::{InjectContext, Injector, InsnHandle};
 use crate::point::ArrayOp;
 use crate::runtime::{OPERATION, OPERATION_BOOTSTRAP};
 
-use super::operand::{replace, replaceable};
+use super::operand::replaceable;
+use super::replacement::Step;
 
 /// Wraps a method call, a field access or the creation of an object in a
 /// handler that decides whether and how to run it (MixinExtras'
@@ -41,8 +42,13 @@ use super::operand::{replace, replaceable};
 /// target class, so it may refer to private members and works when only
 /// method bodies may change (retransformation). That needs class file
 /// version 51 (Java 7) or later. `super(..)` and `this(..)` calls cannot be
-/// wrapped, and two wraps or redirects of the same instruction are a
-/// conflict.
+/// wrapped.
+///
+/// Several wraps of one operation, also of different patches, nest: one
+/// that is applied later gets an `Operation` that calls the handler of the
+/// one before, so the patch with the highest priority is the outermost. The
+/// innermost gets the original operation or, if it is redirected, the
+/// handler of the [`Redirect`](super::Redirect).
 ///
 /// The `Operation` of an `invokedynamic` gives a string concatenation its
 /// parts and a lambda the values it captures; the original call site is
@@ -121,7 +127,7 @@ fn method_handle<'a>(insn: &Insn<'a>) -> Option<Handle<'a>> {
 
 /// Pushes the `Operation` that does what `insn` does, whose operands are
 /// `operands`.
-fn push_operation<'a>(b: &mut CodeBuilder<'_, 'a>, insn: Insn<'a>, operands: &[String]) {
+pub(super) fn push_original<'a>(b: &mut CodeBuilder<'_, 'a>, insn: Insn<'a>, operands: &[String]) {
     let array = insn.opcode().and_then(ArrayOp::of);
     if let Some(access @ (ArrayOp::Get | ArrayOp::Set)) = array {
         b.emit(Insn::Ldc(Constant::Class(operands[0].clone().into())))
@@ -190,10 +196,6 @@ impl Injector for WrapOperation {
         true
     }
 
-    fn replaces(&self) -> Replaces {
-        Replaces::Target
-    }
-
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         if cx.class().major_version < 51 {
             return Err(ErrorKind::Unsupported(
@@ -203,7 +205,7 @@ impl Injector for WrapOperation {
         }
         let this = (self.with_this && !cx.is_static()).then(|| cx.class_type());
         for &h in targets {
-            let (op, insn) = replaceable(cx, self.name(), h)?;
+            let (op, _) = replaceable(cx, self.name(), h)?;
             cx.require_runtime(OPERATION);
             let desc = format!(
                 "({}L{OPERATION};{}){}",
@@ -212,13 +214,8 @@ impl Injector for WrapOperation {
                 op.result
             );
             let callee = cx.handler(&self.handler, &desc)?;
-            // The operands stay on the stack; the operation goes on top.
-            let mut b = replace(cx, h)?;
-            push_operation(&mut b, insn, &op.operands);
-            if this.is_some() {
-                b.aload(0);
-            }
-            callee.emit(&mut b);
+            let with_this = this.is_some();
+            cx.wrap(h, op, Step { callee, with_this })?;
         }
         Ok(())
     }

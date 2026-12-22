@@ -186,7 +186,9 @@ fn with_lifetime(ty: &Type, lifetime: &str) -> Type {
 ///
 /// Named fields marked `#[unique(default = .., name = "..", public)]` are
 /// added to the target class, with an accessor (`self.hits(env)`) and a
-/// setter (`self.set_hits(env, v)`) on the mixin type. The default is a
+/// setter (`self.set_hits(env, v)`) on the mixin type. In Java the field is
+/// `<Mixin>$<field>` unless `name` says otherwise; such a name must be free
+/// in the class and its subclasses. The default is a
 /// literal, `null`, a closure `|env| ..` / `|env, this| ..` returning a
 /// `Result`, or an expression. See `patchit::unique`.
 #[proc_macro_attribute]

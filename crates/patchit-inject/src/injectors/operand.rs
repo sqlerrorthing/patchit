@@ -1,8 +1,8 @@
 //! What instructions take from and leave on the operand stack, for the
 //! MixinExtras-style injectors.
 
-use patchit_classfile::descriptor::method_types;
-use patchit_classfile::{Code, CodeBuilder, Insn, Opcode};
+use patchit_classfile::descriptor::{method_types, type_size};
+use patchit_classfile::{Code, CodeBuilder, Insn, Opcode, VType};
 
 use crate::error::{ErrorKind, Result};
 use crate::injector::{InjectContext, InsnHandle};
@@ -42,7 +42,12 @@ pub(crate) fn operation(insn: &Insn<'_>) -> Option<Operation> {
             let has_receiver = *op != Opcode::Invokestatic;
             let mut operands = Vec::with_capacity(params.len() + 1);
             if has_receiver {
-                operands.push(format!("L{owner};"));
+                let owner = owner.to_string();
+                // `array.clone()` names the array type.
+                operands.push(match owner.starts_with('[') {
+                    true => owner,
+                    false => format!("L{owner};"),
+                });
             }
             operands.extend(params.into_iter().map(s));
             Some(Operation {
@@ -89,6 +94,15 @@ pub(crate) fn operation_at(cx: &InjectContext<'_, '_>, h: InsnHandle) -> Result<
         return Ok(None);
     };
     let Some((op, access)) = insn.opcode().and_then(|op| Some((op, ArrayOp::of(op)?))) else {
+        if writes_new_object(cx, h, insn)? {
+            return Err(ErrorKind::Unsupported(
+                "the constructor writes this field before it calls super(..), when the object \
+                 cannot be passed to a handler yet: use modify_expression_value on the value, or \
+                 pick other writes with ordinal or slice"
+                    .into(),
+            )
+            .into());
+        }
         return Ok(operation(insn));
     };
     let types = cx
@@ -114,6 +128,34 @@ pub(crate) fn operation_at(cx: &InjectContext<'_, '_>, h: InsnHandle) -> Result<
         result,
         has_receiver: false,
     }))
+}
+
+/// Whether `insn`, at `h`, writes a field of an instance whose constructor
+/// has not called `super(..)` yet (as inner classes do with what they
+/// capture).
+fn writes_new_object(cx: &InjectContext<'_, '_>, h: InsnHandle, insn: &Insn<'_>) -> Result<bool> {
+    let Insn::Field {
+        op: Opcode::Putfield,
+        desc,
+        ..
+    } = insn
+    else {
+        return Ok(false);
+    };
+    if cx.method().name != "<init>" {
+        return Ok(false);
+    }
+    let types = cx
+        .method()
+        .types_at(&[h.label()], &cx.class().name, cx.hierarchy.0)?
+        .pop()
+        .flatten();
+    let depth = 1 + type_size(desc.as_bytes()) as usize;
+    let receiver = types.and_then(|t| {
+        let slot = t.stack.len().checked_sub(depth)?;
+        Some(t.stack[slot] == VType::UninitializedThis)
+    });
+    Ok(receiver.unwrap_or(false))
 }
 
 /// The instructions that create an object: `new`, its `dup` and the
@@ -168,6 +210,15 @@ pub(crate) fn replaceable<'a>(
         }
         .into()
     })
+}
+
+/// The anchor of the instruction that performs the operation at `h`: for an
+/// object creation, that of the constructor call.
+pub(crate) fn operation_anchor(cx: &mut InjectContext<'_, '_>, h: InsnHandle) -> InsnHandle {
+    match creation(cx.code(), cx.index(h)) {
+        Some([_, _, init]) => cx.handle_at(init),
+        None => h,
+    }
 }
 
 /// Removes the operation [`replaceable`] found at `h`. The builder is where

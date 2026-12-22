@@ -66,7 +66,8 @@ impl Parse for UniqueArgs {
 
 pub struct Field {
     pub rust: Ident,
-    java: String,
+    /// The `name = ".."` key.
+    java: Option<String>,
     vis: Visibility,
     docs: Vec<syn::Attribute>,
     ty: Type,
@@ -186,10 +187,7 @@ pub fn parse_fields(fields: &syn::FieldsNamed) -> syn::Result<Vec<Field>> {
                 "a static field has no instance: the default is `|env| ..`",
             ));
         }
-        let java = match &args.name {
-            Some(n) => n.value(),
-            None => lower_camel(&rust.to_string()),
-        };
+        let java = args.name.as_ref().map(|n| n.value());
         out.push(Field {
             rust,
             java,
@@ -217,7 +215,12 @@ pub fn expand(name: &Ident, fields: &[Field], target: &TokenStream) -> (TokenStr
         let desc = quote!(<#ty_static as #p::JavaType>::DESC);
         let rust = &f.rust;
         let rust_str = rust.to_string();
-        let java = &f.java;
+        // The class or a subclass may well have a field with the plain name,
+        // above all in obfuscated code.
+        let java = &f
+            .java
+            .clone()
+            .unwrap_or_else(|| format!("{name}${}", lower_camel(&rust_str)));
         let vis = &f.vis;
         let docs = &f.docs;
         let setter = format_ident!("set_{}", rust);

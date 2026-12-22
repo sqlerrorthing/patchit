@@ -664,6 +664,250 @@ impl OldInterfaceMixin {
     }
 }
 
+patchit::java_class! { pub Builder => java.lang.StringBuilder }
+patchit::java_class! {
+    pub Wraps => t.Wraps,
+    fields { base: jint }
+}
+
+#[mixin(target = Wraps)]
+struct WrapsInner;
+
+#[mixin_impl]
+impl WrapsInner {
+    #[wrap_operation(method = "call", at = invoke("twice"))]
+    fn call(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a + 10,))? + 1)
+    }
+
+    /// Private method, `this` and a parameter of the target.
+    #[wrap_operation(method = "instance", at = invoke("half"))]
+    fn instance(
+        &self,
+        env: &mut Env,
+        owner: Wraps,
+        a: i64,
+        b: i32,
+        original: Operation<i64>,
+        #[local(args_only)] arg: i64,
+    ) -> Result<i64> {
+        let base = self.base(env)?;
+        Ok(original.call(env, (&owner, a, b))? + base as i64 + arg * 100)
+    }
+
+    #[wrap_operation(method = "field", at = field("name", get))]
+    fn field(env: &mut Env, owner: Wraps, original: Operation<JString>) -> Result<JString> {
+        let s = original.call(env, (&owner,))?;
+        Ok(env.new_string(format!("[{s}]"))?)
+    }
+
+    #[wrap_operation(method = "create", at = new("java/lang/StringBuilder"))]
+    fn create(
+        env: &mut Env<'local>,
+        s: JString<'local>,
+        original: Operation<'local, Builder<'local>>,
+    ) -> Result<Builder<'local>> {
+        let s = env.new_string(format!("[{s}]"))?;
+        Ok(original.call(env, (&s,))?)
+    }
+
+    #[wrap_operation(method = "concat", at = concat)]
+    fn concat(env: &mut Env, a: i32, original: Operation<JString>) -> Result<JString> {
+        Ok(original.call(env, (a + 1,))?)
+    }
+
+    #[wrap_operation(method = "redirected", at = invoke("twice"))]
+    fn redirected(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a + 2,))? + 1000)
+    }
+
+    /// Both wraps may change the same local.
+    #[wrap_operation(method = "locals", at = invoke("twice"))]
+    fn locals(
+        env: &mut Env,
+        a: i32,
+        original: Operation<i32>,
+        #[local(ordinal = 1)] b: &mut i32,
+        #[local] s: JString,
+    ) -> Result<i32> {
+        *b = *b * 10 + s.to_string().len() as i32;
+        Ok(original.call(env, (a,))? + 1)
+    }
+
+    #[wrap_operation(method = "varargs", at = invoke("format"))]
+    fn varargs(
+        env: &mut Env,
+        f: JString,
+        args: JObjectArray,
+        original: Operation<JString>,
+    ) -> Result<JString> {
+        let s = original.call(env, (&f, &args))?;
+        Ok(env.new_string(format!("{s}!"))?)
+    }
+
+    #[wrap_operation(method = "array", at = array_get)]
+    fn array(env: &mut Env, a: JIntArray, i: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (&a, i - 1))? + 10)
+    }
+
+    /// The receiver is an array. Here the handler returns it, not a copy.
+    #[wrap_operation(method = "cloned", at = invoke("clone"))]
+    fn cloned(env: &mut Env, a: JIntArray, original: Operation<JObject>) -> Result<JObject> {
+        original.call(env, (&a,))?;
+        Ok(env.new_local_ref(&a)?.into())
+    }
+
+    #[wrap_operation(method = "around", at = invoke("twice"))]
+    fn around(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a,))? + 1)
+    }
+
+    #[wrap_operation(method = "none", at = invoke("nothing"))]
+    fn none(env: &mut Env, a: i32, original: Operation<()>) -> Result<()> {
+        original.call(env, (a + 10,))?;
+        Ok(())
+    }
+}
+
+#[mixin(target = Wraps, priority = 1100)]
+struct WrapsOuter;
+
+#[mixin_impl]
+impl WrapsOuter {
+    #[wrap_operation(method = "call", at = invoke("twice"))]
+    fn call(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a,))? + 1000)
+    }
+
+    #[wrap_operation(method = "instance", at = invoke("half"))]
+    fn instance(
+        &self,
+        env: &mut Env,
+        owner: Wraps,
+        a: i64,
+        b: i32,
+        original: Operation<i64>,
+    ) -> Result<i64> {
+        let base = self.base(env)?;
+        Ok(original.call(env, (&owner, a, b + 7))? + base as i64 * 1000)
+    }
+
+    #[wrap_operation(method = "field", at = field("name", get))]
+    fn field(env: &mut Env, owner: Wraps, original: Operation<JString>) -> Result<JString> {
+        let s = original.call(env, (&owner,))?;
+        Ok(env.new_string(format!("<{s}>"))?)
+    }
+
+    /// The same creation, found by its constructor.
+    #[wrap_operation(
+        method = "create",
+        at = invoke("Ljava/lang/StringBuilder;<init>(Ljava/lang/String;)V")
+    )]
+    fn create(
+        env: &mut Env<'local>,
+        s: JString<'local>,
+        original: Operation<'local, Builder<'local>>,
+    ) -> Result<Builder<'local>> {
+        let s = env.new_string(format!("({s})"))?;
+        Ok(original.call(env, (&s,))?)
+    }
+
+    #[wrap_operation(method = "concat", at = concat)]
+    fn concat(env: &mut Env, a: i32, original: Operation<JString>) -> Result<JString> {
+        let s = original.call(env, (a,))?;
+        Ok(env.new_string(format!("({s})"))?)
+    }
+
+    /// Takes the place of what the other mixin wraps.
+    #[redirect(method = "redirected", at = invoke("twice"))]
+    fn redirected(a: i32) -> i32 {
+        a * 10
+    }
+
+    #[wrap_operation(method = "redirected", at = invoke("twice"))]
+    fn redirected_wrap(env: &mut Env, a: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a,))? + 2000)
+    }
+
+    #[wrap_operation(method = "locals", at = invoke("twice"))]
+    fn locals(
+        env: &mut Env,
+        a: i32,
+        original: Operation<i32>,
+        #[local(ordinal = 1)] b: &mut i32,
+    ) -> Result<i32> {
+        if a > 5 {
+            *b += 8;
+        }
+        Ok(original.call(env, (a,))? + *b)
+    }
+
+    #[wrap_operation(method = "varargs", at = invoke("format"))]
+    fn varargs(
+        env: &mut Env,
+        f: JString,
+        args: JObjectArray,
+        original: Operation<JString>,
+    ) -> Result<JString> {
+        let s = original.call(env, (&f, &args))?;
+        Ok(env.new_string(format!("[{s}]"))?)
+    }
+
+    #[wrap_operation(method = "array", at = array_get)]
+    fn array(env: &mut Env, a: JIntArray, i: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (&a, i))? + 1000)
+    }
+
+    /// Not wraps, but around them.
+    #[modify_arg(method = "around", at = invoke("twice"), index = 0)]
+    fn around_arg(a: i32) -> i32 {
+        a + 9
+    }
+
+    #[modify_expression_value(method = "around", at = invoke("twice"))]
+    fn around_value(value: i32) -> i32 {
+        value + 100
+    }
+
+    #[wrap_with_condition(method = "none", at = invoke("nothing"))]
+    fn none(a: i32) -> bool {
+        a == 1
+    }
+}
+
+patchit::java_class! { pub Names => t.Names }
+
+#[mixin(target = Names)]
+struct NamesMixin {
+    #[unique(default = 0)]
+    n: i32,
+}
+
+#[mixin_impl]
+impl NamesMixin {
+    #[modify_return_value(method = "count")]
+    fn count(&self, env: &mut Env, original: i32) -> Result<i32> {
+        let n = self.n(env)? + 100;
+        self.set_n(env, n)?;
+        Ok(original + n)
+    }
+}
+
+patchit::java_class! { pub Early => t.Early }
+patchit::java_class! { pub EarlyIn => "t.Early$In" }
+
+/// The object cannot be passed to a handler yet.
+#[mixin(target = EarlyIn)]
+struct EarlyMixin;
+
+#[mixin_impl]
+impl EarlyMixin {
+    #[wrap_operation(method = "<init>", at = field("this$0", put))]
+    fn outer(env: &mut Env, owner: EarlyIn, outer: Early, original: Operation<()>) -> Result<()> {
+        Ok(original.call(env, (&owner, &outer))?)
+    }
+}
+
 patchit::java_class! {
     pub Mutable => t.Mutable,
     methods { static fn fail() },
