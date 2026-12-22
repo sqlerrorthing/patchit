@@ -266,6 +266,16 @@ const FRAME_TYPES: &[&str] = &[
     "JClass",
     "JThrowable",
     "Operation",
+    "JObjectArray",
+    "JPrimitiveArray",
+    "JBooleanArray",
+    "JByteArray",
+    "JCharArray",
+    "JShortArray",
+    "JIntArray",
+    "JLongArray",
+    "JFloatArray",
+    "JDoubleArray",
 ];
 
 /// Lifetime elision for handlers that declare no lifetime: adds `'local`
@@ -566,7 +576,10 @@ fn expand_handler(
         quote!(#p::plain)
     };
     let ret_infer = infer_lifetimes(&ret_ty);
-    let trampoline = quote_spanned! {f.sig.span()=>
+    // Errors point at the handler, but names resolve like those of the other
+    // `quote!`s: a handler written by a `macro_rules!` has another hygiene.
+    let sig_span = Span::call_site().located_at(f.sig.span());
+    let trampoline = quote_spanned! {sig_span=>
         #[doc(hidden)]
         #[allow(non_snake_case, unused_mut, clippy::all)]
         extern "system" fn #tramp<'__jni, #(#generics: ::core::marker::Copy + 'static,)* __R: ::core::marker::Copy + ::core::default::Default + 'static>(
@@ -778,6 +791,16 @@ fn expand_handler(
                     format!("#[{}] needs `at = ..`", kind.name()),
                 ));
             }
+        }
+    }
+    // `this` does not exist yet at the head of a constructor.
+    if has_this && method_names.iter().any(|m| m.value().starts_with("<init>")) {
+        if let Some(a) = ats.iter().find(|a| a.name == "head") {
+            return Err(syn::Error::new(
+                a.name.span(),
+                "a handler at the head of a constructor cannot take the instance: it is \
+                 created by super(..); use `at = ctor_head`, or drop `self`",
+            ));
         }
     }
     let mut at_specs = Vec::new();

@@ -52,7 +52,7 @@ use patchit_classfile::{
 };
 
 use crate::error::{Error, ErrorKind, Location, Result};
-use crate::member::MemberRef;
+use crate::member::{MemberRef, select_methods};
 use crate::point::{At, PointContext};
 
 /// A class being patched by hand. See the [module docs](self).
@@ -129,9 +129,7 @@ impl<'a> ClassEditor<'a> {
     /// `"name(I)"` for any return type; see [`MemberRef`]).
     pub fn method(&mut self, target: &str) -> Result<MethodEditor<'_, 'a>> {
         let r = MemberRef::parse(target)?;
-        let found: Vec<usize> = (0..self.class.methods.len())
-            .filter(|&i| r.matches_method(&self.class.methods[i]))
-            .collect();
+        let found = select_methods(&self.class, &r);
         let loc = self.location(Some(target.to_owned()));
         match found[..] {
             [i] => Ok(MethodEditor {
@@ -159,9 +157,7 @@ impl<'a> ClassEditor<'a> {
         mut f: impl FnMut(&mut MethodEditor<'_, 'a>) -> Result<()>,
     ) -> Result<usize> {
         let r = MemberRef::parse(target)?;
-        let found: Vec<usize> = (0..self.class.methods.len())
-            .filter(|&i| r.matches_method(&self.class.methods[i]))
-            .collect();
+        let found = select_methods(&self.class, &r);
         for &i in &found {
             f(&mut MethodEditor {
                 editor: self,

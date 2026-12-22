@@ -41,6 +41,10 @@ impl Injector for ModifyReturnValue {
         "modify_return_value"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let (_, ret) = cx.signature()?;
         if ret == "V" {

@@ -149,6 +149,8 @@ pub(crate) struct HandlerSink {
     natives: Vec<NativeMethod>,
     by_key: HashMap<(HandlerId, String), usize>,
     used_names: HashSet<String>,
+    /// Declared descriptors of the handlers ([`crate::Patch::native`]).
+    pub expected: HashMap<HandlerId, String>,
 }
 
 impl HandlerSink {
@@ -171,6 +173,7 @@ impl HandlerSink {
             natives: Vec::new(),
             by_key: HashMap::new(),
             used_names: class.methods.iter().map(|m| m.name.to_string()).collect(),
+            expected: HashMap::new(),
         }
     }
 
@@ -201,6 +204,14 @@ impl HandlerSink {
                 })
             }
             Handler::Native(id) => {
+                if let Some(found) = self.expected.get(id).filter(|d| *d != desc) {
+                    return Err(ErrorKind::HandlerMismatch {
+                        handler: id.to_string(),
+                        found: found.clone(),
+                        required: desc.to_owned(),
+                    }
+                    .into());
+                }
                 let key = (id.clone(), desc.to_owned());
                 if let Some(&i) = self.by_key.get(&key) {
                     return Ok(self.callee(i));

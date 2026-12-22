@@ -212,6 +212,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "patchit-agent-tests"
+version = "0.1.0"
+dependencies = [
+ "patchit",
+]
+
+[[package]]
 name = "patchit-bindgen"
 version = "0.1.0"
 dependencies = [

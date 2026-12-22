@@ -65,6 +65,15 @@ pub enum ErrorKind {
     /// The target instruction is not one the injector can work with.
     #[error("{injector} cannot inject at {insn}")]
     UnsupportedTarget { injector: String, insn: String },
+    /// The handler's own descriptor (see
+    /// [`Patch::native`](crate::Patch::native)) is not the one the injector
+    /// calls it with.
+    #[error("handler {handler} has descriptor {found}, but {required} is needed here")]
+    HandlerMismatch {
+        handler: String,
+        found: String,
+        required: String,
+    },
     /// The injector does not support the target method.
     #[error("{0}")]
     Unsupported(String),

@@ -65,8 +65,9 @@
 //! * Stack map frames are computed with super classes read from the
 //!   defining loader's resources (`getResourceAsStream`), so patching never
 //!   loads classes.
-//! * A class that fails to patch is loaded unchanged; the error is printed
-//!   to stderr with a `[patchit]` prefix.
+//! * A mixin that fails to apply to a class is left out as a whole, and the
+//!   other mixins of the class still apply; the error is printed to stderr
+//!   with a `[patchit]` prefix.
 //!
 //! When a class patched at definition is retransformed again (by another
 //! agent, or by attaching twice), it is transformed the same way as at
@@ -407,7 +408,14 @@ impl Agent {
             } else {
                 TransformEnv::retransform(&h).with_bridge_suffix(&suffix)
             };
-            let out = self.mixins.transformer().transform(bytes, &tenv)?;
+            let r = self.mixins.transformer().transform_isolated(bytes, &tenv)?;
+            for f in &r.failed {
+                error(format!(
+                    "patching {name}: mixin {} is not applied: {}",
+                    f.patch, f.error
+                ));
+            }
+            let out = r.output;
             let mut class = out.as_ref().map(|o| o.class.clone());
             for f in self.transforms.get(name).into_iter().flatten() {
                 class = Some(f(class.as_deref().unwrap_or(bytes), &tenv)?);

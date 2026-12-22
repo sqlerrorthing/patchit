@@ -42,6 +42,10 @@ impl Injector for ModifyConstant {
         "modify_constant"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         let loads = cx.this_and_args(self.with_this, self.with_args)?;
         for &h in targets {

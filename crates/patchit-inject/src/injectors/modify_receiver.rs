@@ -65,6 +65,10 @@ impl Injector for ModifyReceiver {
         "modify_receiver"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
             // `invokespecial` of a super method needs `this` itself.

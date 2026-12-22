@@ -135,6 +135,12 @@ fn with_local(ty: &Type) -> Type {
 
 fn with_lifetime(ty: &Type, lifetime: &str) -> Type {
     let mut ty = ty.clone();
+    // `$t:ty` of a `macro_rules!` arrives in an invisible group.
+    while let Type::Group(syn::TypeGroup { elem, .. }) | Type::Paren(syn::TypeParen { elem, .. }) =
+        ty
+    {
+        ty = *elem;
+    }
     if let Type::Path(p) = &mut ty {
         if let Some(seg) = p.path.segments.last_mut() {
             let lt = syn::Lifetime::new(lifetime, proc_macro2::Span::call_site());

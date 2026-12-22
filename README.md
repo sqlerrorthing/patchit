@@ -15,6 +15,7 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | [`patchit-bindgen`](crates/patchit-bindgen) | `build.rs` generator of bindings from jars, with mappings applied |
 | [`patchit-mapped-example`](crates/patchit-mapped-example) | Example: mixins in named identifiers against obfuscated classes, mappings picked by Cargo features |
 | [`patchit-agent-example`](crates/patchit-agent-example) | Example: mixins built into a JVMTI agent, loaded with `-agentpath`, attached to a running JVM, or started by a host (library mode) |
+| [`patchit-agent-tests`](crates/patchit-agent-tests) | Tests: mixins against many kinds of targets, on load and attached |
 
 ## `patchit-classfile`
 
@@ -287,6 +288,21 @@ handler's, so a signature that does not fit the target is an error, not
 undefined behavior. `tests/e2e_*.rs` run every injector in a real JVM
 (`-Xverify:all -Xcheck:jni`), with natives in the target and in a bridge
 class.
+
+Arrays are handler types too: `JIntArray` is `int[]`, `JObjectArray<JString>`
+is `String[]`, `JObjectArray<JIntArray>` is `int[][]`.
+
+A mixin with several targets gets the instance as their common type:
+`#[mixin(targets = [Player, Npc], view = Entity)]` makes `&self` deref to
+`Entity` (without `view`, to `JObject`). In a constructor, handlers that
+take `&self` go to `ctor_head`; before `super(..)` there is no instance yet,
+so `head` is an error there.
+
+A mixin applies to a class as a whole or not at all. One that fails (a
+method that does not exist, a signature that does not fit) is reported and
+left out, and other mixins of the same class still apply
+(`Transformer::transform_isolated`, used by the agent;
+`Transformer::transform` fails as a whole instead).
 
 ### Unique fields: `#[unique]`
 

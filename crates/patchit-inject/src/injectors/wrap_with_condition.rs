@@ -67,6 +67,10 @@ impl Injector for WrapWithCondition {
         "wrap_with_condition"
     }
 
+    fn uses_this(&self) -> bool {
+        self.with_this
+    }
+
     fn inject<'a>(&self, cx: &mut InjectContext<'_, 'a>, targets: &[InsnHandle]) -> Result<()> {
         for &h in targets {
             let op = cx.insn(h).and_then(operation);

@@ -205,7 +205,18 @@ impl Mixins {
         };
         M::unique_fields(&mut b)?;
         M::build(&mut b)?;
-        let MixinBuilder { patch, natives, .. } = b;
+        let MixinBuilder {
+            mut patch, natives, ..
+        } = b;
+        // Handlers take the instance as the view: with several targets it
+        // is a super type of them, not the target itself.
+        patch.this_type = <M::View<'static> as JavaType>::DESC
+            .strip_prefix('L')
+            .and_then(|d| d.strip_suffix(';'))
+            .map(str::to_owned);
+        for n in &natives {
+            patch.natives.insert(n.id.clone(), n.desc.clone());
+        }
         for n in natives {
             if let Some(old) = self.natives.get(&n.id) {
                 if old.desc != n.desc || old.ptr != n.ptr {
