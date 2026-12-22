@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use jni::Env;
 use jni::jni_str;
 use jni::objects::{JClass, JObject, JObjectArray, JString, JThrowable};
+use jni::refs::Reference;
 
 use crate::callback::Boxable;
 use crate::types::{FromJni, JavaClass, JavaType, RawRef};
@@ -87,6 +88,15 @@ macro_rules! primitive_into_object {
 }
 
 primitive_into_object!(bool, i8, u16, i16, i32, i64, f32, f64);
+
+/// A reference can be passed again, so an operation can run several times
+/// with the same operands.
+impl<'local, T: Reference> IntoObject<'local> for &T {
+    fn into_object(self, env: &mut Env<'local>) -> jni::errors::Result<JObject<'local>> {
+        // Safety: see `__into_object_ref!`.
+        Ok(unsafe { JObject::from_raw(env, self.as_raw()) })
+    }
+}
 
 /// [`IntoObject`] for a reference type.
 #[doc(hidden)]

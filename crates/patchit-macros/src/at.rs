@@ -6,6 +6,9 @@
 //! invoke_assign("Lcom/x/Hud;width()I")      // after the call and the store of its result
 //! field("Lcom/x/Player;speed:F", get)       // get | put | get_static | put_static
 //! new("com/x/Foo") | new("Lcom/x/Foo;<init>(I)V")
+//! invokedynamic | invokedynamic("run()Ljava/lang/Runnable;")
+//! lambda("java/lang/Runnable", method = "Lcom/x/Hud;draw")   // both optional
+//! concat                                     // "a" + b, compiled for Java 9 or later
 //! constant(int = 20)                         // int | long | float | double | string | class, or `null`
 //! load(index = 3) | store(type = "I")
 //! jump(opcode = ifeq) | opcode(opcode = athrow)
@@ -116,6 +119,9 @@ const POINTS: &[(&str, &[&str], Option<&str>)] = &[
     ("invoke_assign", &["target", "opcode"], Some("target")),
     ("field", &["target", "opcode"], Some("target")),
     ("new", &["target", "class"], None),
+    ("invokedynamic", &["target"], None),
+    ("lambda", &["target", "method"], None),
+    ("concat", &[], None),
     ("constant", CONSTANTS, None),
     ("load", &["index", "type"], None),
     ("store", &["index", "type"], None),
@@ -303,6 +309,10 @@ impl AtExpr {
                                 t = crate::remap::class(&t)
                                     .map_err(|e| syn::Error::new_spanned(v, e))?;
                             }
+                            if raw_name == "lambda" && key == "method" {
+                                t = crate::remap::member_ref(&t)
+                                    .map_err(|e| syn::Error::new_spanned(v, e))?;
+                            }
                             calls.push(quote!(.arg(#key, #t)));
                         }
                     }
@@ -320,7 +330,7 @@ impl AtExpr {
 /// member reference otherwise.
 fn remap_target(point: &str, text: &str, span: Span) -> syn::Result<String> {
     let r = match point {
-        "new" => {
+        "new" | "lambda" => {
             // `com/x/Foo`, `Lcom/x/Foo;` or a constructor `Lcom/x/Foo;<init>(..)V`.
             if text.contains('(') || text.starts_with('L') && text.ends_with(';') {
                 crate::remap::member_ref(text)
@@ -390,6 +400,10 @@ mod tests {
             quote!(field(target = "Lx/A;f:I", get)),
             quote!(new),
             quote!(new(class = "x/A")),
+            quote!(invokedynamic),
+            quote!(invokedynamic("run")),
+            quote!(lambda("java/lang/Runnable", method = "m")),
+            quote!(concat(ordinal = 1)),
             quote!(constant(int = 1)),
             quote!(constant(null)),
             quote!(load(index = 2)),

@@ -129,7 +129,7 @@
 //! |-----------|--------|---------|----------------------|
 //! | `#[inject(method, at = head, cancellable)]` | the target's args (all or none) | `()`, `bool` if cancellable without `CallbackInfo` | `name(args)` / `name(args)ret` with a `CallbackInfo*` |
 //! | `#[modify_return_value(method, at = return)]` | original value, then the target's args | the new value | `name(args)ret` when args are taken |
-//! | `#[redirect(method, at)]` | the call's receiver (instance calls) and args, or the field access's operands | what the operation returns | — |
+//! | `#[redirect(method, at)]` | the call's receiver (instance calls) and args, the field access's operands, or the constructor's args (`at = new(..)`) | what the operation returns | — |
 //! | `#[modify_arg(method, at, index)]` | the argument, or all args of the call | the new argument | — |
 //! | `#[modify_args(method, at)]` | all args of the call, then optionally the target's args | a tuple with the call's new args: `(i32, JString)`, `(i32,)` for one | — |
 //! | `#[modify_variable(method, at, ordinal = 1)]` | the variable, then the target's args | its new value | `name(args)` when args are taken |
@@ -153,12 +153,23 @@
 //! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the
 //! same instruction all apply, in order.
 //!
+//! **Lambdas and string concatenation** are `invokedynamic` instructions
+//! (concatenation only in classes compiled for Java 9 or later). Injectors
+//! that take calls take them too, without a receiver: the operands of `concat`
+//! are the parts that are not constants, those of `lambda` the captured
+//! values (`this` first, if the lambda uses it). They are ordinary values
+//! of a handler: name that one e.g. `owner: Game`, since `this` and `&self`
+//! are the instance the target method runs on. The body of a lambda is a
+//! method such as `lambda$tick$0`.
+//!
 //! Common keys: `require`, `expect`, `allow`, `order`, `slice(from = .., to =
 //! ..)`, several `method = [..]`/`at = ..`. `at` values: `head`, `ctor_head`,
 //! `tail`, `return`, `invoke("Lowner;name(desc)")`,
 //! `invoke_assign("Lowner;name(desc)")` (after the call and the store of
 //! its result), `field("Lowner;name:T", get)`, `new("owner")` or
-//! `new("Lowner;<init>(desc)")`, `constant(int = 1)`, `load(index = 3)`,
+//! `new("Lowner;<init>(desc)")`, `concat` (`"a" + b`),
+//! `lambda("java/lang/Runnable", method = "Lowner;name")`,
+//! `invokedynamic("name(desc)")`, `constant(int = 1)`, `load(index = 3)`,
 //! `store(..)`, `jump(opcode = ifeq)`, `opcode(opcode = athrow)`,
 //! `point("mymod:X", ..)`; each takes `ordinal = N`, `shift = before |
 //! after | by(N)`.
