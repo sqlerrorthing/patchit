@@ -107,6 +107,7 @@ mod error;
 pub mod handler;
 pub mod injector;
 pub mod injectors;
+mod local;
 mod member;
 mod patch;
 pub mod point;

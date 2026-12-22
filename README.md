@@ -157,7 +157,7 @@ Injection points and injectors are open traits. Built in: points `HEAD`,
 `STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
 (`BEFORE`/`AFTER`/`BY`); injectors `Inject` (with Mixin-style
 `CallbackInfo`/`CallbackInfoReturnable`), `ModifyReturnValue`, `Redirect`,
-`ModifyVariable`, `ModifyConstant`, `ModifyArg`, `Overwrite`, and the
+`ModifyVariable`, `ModifyConstant`, `ModifyArg`, `ModifyArgs`, `Overwrite`, and the
 MixinExtras ones: `WrapOperation` (the handler gets an `Operation` backed
 by a `MethodHandle` constant, so it also works on retransformation),
 `ModifyExpressionValue`, `WrapWithCondition` and `ModifyReceiver`. Unlike
@@ -303,6 +303,27 @@ method that does not exist, a signature that does not fit) is reported and
 left out, and other mixins of the same class still apply
 (`Transformer::transform_isolated`, used by the agent;
 `Transformer::transform` fails as a whole instead).
+
+### Arguments and local variables
+
+```rust
+// all arguments of a call: returned as a tuple
+#[modify_args(method = "shoot", at = invoke("spawn"))]
+fn spawn(x: f64, y: f64, name: JString) -> (f64, f64, JString) { (x, y + 1.0, name) }
+
+// a variable: by `ordinal` among those of its type, `index` (slot) or `name`
+#[modify_variable(method = "damage", at = store, ordinal = 1)]
+fn reduced(value: f32) -> f32 { value * 0.5 }
+
+// any handler can read locals of the target method
+#[inject(method = "damage", at = invoke("setHealth"))]
+fn log(&self, #[local(ordinal = 1)] reduced: f32, #[local] source: Source) {}
+```
+
+Locals are found from the debug table if the class has one, otherwise from
+the types data flow gives the slots, so they work in classes compiled
+without variable names too (except by `name`). A variable that is not there
+or holds another type is an error of the mixin, not a `VerifyError`.
 
 ### Unique fields: `#[unique]`
 

@@ -223,4 +223,173 @@ impl ArraysMixin {
     }
 }
 
+patchit::java_class! { pub Vars => t.Vars }
+patchit::java_class! { pub Args => t.Args }
+patchit::java_class! { pub Locals => t.Locals, fields { f: jint, static log: JString } }
+patchit::java_class! { pub LocalWrong => t.LocalWrong }
+patchit::java_class! { pub Debug => t.Debug }
+
+#[mixin(target = Vars)]
+struct VarsMixin;
+
+#[mixin_impl]
+impl VarsMixin {
+    /// A parameter, changed for the whole method.
+    #[modify_variable(method = "head", at = head, ordinal = 1, args_only)]
+    fn head(value: i32) -> i32 {
+        value + 5
+    }
+
+    /// Both stores to `x`; `y` is a `long`. With the target's parameter.
+    #[modify_variable(method = "store", at = store, index = 1)]
+    fn store(value: i32, a: i32) -> i32 {
+        value + a * 100
+    }
+
+    /// Only the second load of `x`.
+    #[modify_variable(method = "load", at = load(ordinal = 1), index = 1)]
+    fn load(value: i32) -> i32 {
+        value + 7
+    }
+
+    /// The load of `t` before the return.
+    #[modify_variable(method = "ref", at = load, index = 2)]
+    fn reference(env: &mut Env, value: JString) -> Result<JString> {
+        Ok(env.new_string(format!("<{value}>"))?)
+    }
+}
+
+/// Slot 1 of `wrong` holds a `long`: refused rather than a broken class.
+#[mixin(target = Vars)]
+struct VarsWrongMixin;
+
+#[mixin_impl]
+impl VarsWrongMixin {
+    #[modify_variable(method = "wrong", at = return, index = 1)]
+    fn wrong(value: i32) -> i32 {
+        value
+    }
+}
+
+#[mixin(target = Args)]
+struct ArgsMixin;
+
+#[mixin_impl]
+impl ArgsMixin {
+    /// The call's arguments, then the target method's parameter.
+    #[modify_args(method = "call", at = invoke("add"))]
+    fn call(&self, env: &mut Env, a: i32, b: i64, c: i8, k: i32) -> Result<(i32, i64, i8)> {
+        assert!(!self.is_null() && !env.exception_check());
+        Ok((a + k, b + 1, c + 1))
+    }
+
+    /// The arguments of a constructor call.
+    #[modify_args(method = "make", at = invoke("Lt/Args;<init>(ILjava/lang/String;D)V"))]
+    fn make(env: &mut Env, a: i32, b: JString, c: f64) -> Result<(i32, JString, f64)> {
+        let b = env.new_string(format!("{b}y"))?;
+        Ok((a * 2, b, c * 2.0))
+    }
+
+    #[modify_args(method = "callOne", at = invoke("one"))]
+    fn one(env: &mut Env, _a: JIntArray) -> Result<(JIntArray,)> {
+        Ok((env.new_int_array(4)?,))
+    }
+}
+
+/// Returns one argument of two.
+#[mixin(target = Args)]
+struct ArgsWrongMixin;
+
+#[mixin_impl]
+impl ArgsWrongMixin {
+    #[modify_args(method = "callTwo", at = invoke("two"))]
+    fn two(a: i32, _b: i32) -> (i32,) {
+        (a,)
+    }
+}
+
+#[mixin(target = Locals)]
+struct LocalsMixin;
+
+impl LocalsMixin<'_> {
+    fn log(env: &mut Env, text: String) -> Result<()> {
+        let old = Locals::log(env)?;
+        let s = env.new_string(format!("{old}[{text}]"))?;
+        Ok(Locals::set_log(env, &s)?)
+    }
+}
+
+#[mixin_impl]
+impl LocalsMixin {
+    /// Locals of an `#[inject]`, next to `&self`, arguments and the
+    /// callback; the order of the parameters is free.
+    #[inject(method = "m", at = invoke("g"), cancellable)]
+    fn at_call(
+        &self,
+        env: &mut Env,
+        #[local] d: f64,
+        a: i32,
+        s: JString,
+        #[local(index = 6)] o: JObject,
+        #[local(ordinal = 1)] i: i32,
+        ci: &mut CallbackInfoReturnable<i32>,
+    ) -> Result<()> {
+        assert!(!ci.is_cancelled(env)?);
+        assert!(env.is_same_object(&o, &s)?);
+        let f = self.f(env)?;
+        Self::log(env, format!("{a} {s} {d} {i} {f}"))
+    }
+
+    /// Locals work with other injectors too.
+    #[wrap_operation(method = "m", at = invoke("g"))]
+    fn wrap(
+        env: &mut Env,
+        x: i32,
+        original: Operation<i32>,
+        #[local(ordinal = 0)] a: i32,
+    ) -> Result<i32> {
+        Ok(original.call(env, (x,))? + a * 100)
+    }
+
+    /// The only `String` at each call, in different slots.
+    #[modify_arg(method = "slots", at = invoke("g"), index = 0)]
+    fn slots(env: &mut Env, x: i32, #[local] v: JString) -> Result<i32> {
+        Self::log(env, v.to_string())?;
+        Ok(x + 1)
+    }
+}
+
+/// There is no `String` in `LocalWrong.m`.
+#[mixin(target = LocalWrong)]
+struct LocalWrongMixin;
+
+#[mixin_impl]
+impl LocalWrongMixin {
+    #[inject(method = "m", at = return)]
+    fn m(#[local] _s: JString) {}
+}
+
+/// Variables by name, in a class that has them.
+#[mixin(target = Debug)]
+struct DebugMixin;
+
+#[mixin_impl]
+impl DebugMixin {
+    #[modify_variable(method = "m", at = store, name = "second")]
+    fn second(value: i32, #[local(name = "first")] first: i32) -> i32 {
+        value * 10 + first
+    }
+
+    #[modify_return_value(method = "m")]
+    fn ret(
+        env: &mut Env,
+        original: i32,
+        #[local(name = "items")] items: JObjectArray,
+        #[local(name = "items")] same: JObject,
+    ) -> Result<i32> {
+        assert!(env.is_same_object(&items, &same)?);
+        Ok(original + items.len(env)? as i32 * 1000)
+    }
+}
+
 patchit::agent!();

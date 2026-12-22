@@ -24,6 +24,8 @@ enum Kind {
     ModifyExpressionValue,
     WrapWithCondition,
     ModifyReceiver,
+    ModifyVariable,
+    ModifyArgs,
 }
 
 impl Kind {
@@ -40,6 +42,8 @@ impl Kind {
             "modify_expression_value" => Kind::ModifyExpressionValue,
             "wrap_with_condition" => Kind::WrapWithCondition,
             "modify_receiver" => Kind::ModifyReceiver,
+            "modify_variable" => Kind::ModifyVariable,
+            "modify_args" => Kind::ModifyArgs,
             _ => return None,
         })
     }
@@ -56,6 +60,8 @@ impl Kind {
             Kind::ModifyExpressionValue => "modify_expression_value",
             Kind::WrapWithCondition => "wrap_with_condition",
             Kind::ModifyReceiver => "modify_receiver",
+            Kind::ModifyVariable => "modify_variable",
+            Kind::ModifyArgs => "modify_args",
         }
     }
 }
@@ -69,6 +75,8 @@ struct Spec {
     slice: Option<(Option<AtExpr>, Option<AtExpr>)>,
     cancellable: bool,
     index: Option<Expr>,
+    /// Which variable `#[modify_variable]` changes.
+    local: LocalArgs,
     require: Option<Expr>,
     expect: Option<Expr>,
     allow: Option<Expr>,
@@ -84,6 +92,7 @@ fn parse_spec(kind: Kind, attr: &Attribute) -> syn::Result<Spec> {
         slice: None,
         cancellable: false,
         index: None,
+        local: LocalArgs::default(),
         require: None,
         expect: None,
         allow: None,
@@ -97,6 +106,7 @@ fn parse_spec(kind: Kind, attr: &Attribute) -> syn::Result<Spec> {
         match arg {
             HArg::Flag(f) => match f.to_string().as_str() {
                 "cancellable" if kind == Kind::Inject => spec.cancellable = true,
+                "args_only" if kind == Kind::ModifyVariable => spec.local.args_only = true,
                 other => {
                     return Err(syn::Error::new(
                         f.span(),
@@ -114,6 +124,11 @@ fn parse_spec(kind: Kind, attr: &Attribute) -> syn::Result<Spec> {
                         spec.at.push(constant_at(&c, v)?);
                     }
                     ("index", HValue::Expr(e)) if kind == Kind::ModifyArg => spec.index = Some(e),
+                    ("index" | "name" | "ordinal", HValue::Expr(e))
+                        if kind == Kind::ModifyVariable =>
+                    {
+                        spec.local.set(&k, e)?;
+                    }
                     ("require", HValue::Expr(e)) => spec.require = Some(e),
                     ("expect", HValue::Expr(e)) => spec.expect = Some(e),
                     ("allow", HValue::Expr(e)) => spec.allow = Some(e),
@@ -129,6 +144,73 @@ fn parse_spec(kind: Kind, attr: &Attribute) -> syn::Result<Spec> {
         }
     }
     Ok(spec)
+}
+
+/// The selector of a local variable: `index = N`, `name = ".."`,
+/// `ordinal = N`, `args_only`.
+#[derive(Default, Clone)]
+struct LocalArgs {
+    index: Option<Expr>,
+    name: Option<Expr>,
+    ordinal: Option<Expr>,
+    args_only: bool,
+}
+
+impl LocalArgs {
+    fn set(&mut self, key: &Ident, value: Expr) -> syn::Result<()> {
+        match key.to_string().as_str() {
+            "index" => self.index = Some(value),
+            "name" => self.name = Some(value),
+            "ordinal" => self.ordinal = Some(value),
+            _ => {
+                return Err(syn::Error::new(
+                    key.span(),
+                    "expected index, name, ordinal or args_only",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `#[local]` or `#[local(..)]` on a handler parameter.
+    fn from_attr(attr: &Attribute) -> syn::Result<Self> {
+        let mut out = LocalArgs::default();
+        if let syn::Meta::Path(_) = &attr.meta {
+            return Ok(out);
+        }
+        for arg in attr.parse_args_with(Punctuated::<HArg, Token![,]>::parse_terminated)? {
+            match arg {
+                HArg::Flag(f) if f == "args_only" => out.args_only = true,
+                HArg::Kv(k, HValue::Expr(e)) => out.set(&k, e)?,
+                HArg::Flag(k) | HArg::Kv(k, _) => {
+                    return Err(syn::Error::new(
+                        k.span(),
+                        "expected index, name, ordinal or args_only",
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A `LocalSelector` for a variable with the descriptor `desc`.
+    fn selector(&self, desc: &TokenStream) -> TokenStream {
+        let p = private();
+        let mut t = quote!(#p::LocalSelector::of_type(#desc));
+        if let Some(e) = &self.index {
+            t = quote!(#t.index(#e));
+        }
+        if let Some(e) = &self.name {
+            t = quote!(#t.name(#e));
+        }
+        if let Some(e) = &self.ordinal {
+            t = quote!(#t.ordinal(#e));
+        }
+        if self.args_only {
+            t = quote!(#t.args_only());
+        }
+        t
+    }
 }
 
 /// `constant = int(20)` -> `constant(int = 20)`.
@@ -164,6 +246,8 @@ enum Role {
     /// `Operation<R>` (`#[wrap_operation]`), with `R`.
     Op(Type, Type, bool),
     Value(Type),
+    /// `#[local(..)] x: T`: a local variable of the target method.
+    Local(Type, LocalArgs),
 }
 
 fn last_segment(ty: &Type) -> Option<&syn::PathSegment> {
@@ -405,7 +489,7 @@ fn expand_handler(
 
     // Classify parameters.
     let mut roles = Vec::new();
-    for input in &f.sig.inputs {
+    for input in &mut f.sig.inputs {
         match input {
             FnArg::Receiver(r) => {
                 let prefix = match (&r.reference, &r.mutability) {
@@ -415,7 +499,29 @@ fn expand_handler(
                 };
                 roles.push(Role::This(self_ty.clone(), Some(prefix)));
             }
-            FnArg::Typed(pt) => roles.push(classify(pt)?),
+            FnArg::Typed(pt) => {
+                let mut local = None;
+                let mut keep = Vec::new();
+                for a in pt.attrs.drain(..) {
+                    if a.path().is_ident("local") {
+                        local = Some(LocalArgs::from_attr(&a)?);
+                    } else {
+                        keep.push(a);
+                    }
+                }
+                pt.attrs = keep;
+                let role = classify(pt)?;
+                roles.push(match (local, role) {
+                    (None, role) => role,
+                    (Some(l), Role::Value(t)) => Role::Local(t, l),
+                    (Some(_), _) => {
+                        return Err(syn::Error::new_spanned(
+                            &pt.ty,
+                            "#[local] goes on a parameter that is a Java value",
+                        ));
+                    }
+                });
+            }
         }
     }
     let count = |pred: fn(&Role) -> bool| roles.iter().filter(|r| pred(r)).count();
@@ -472,7 +578,11 @@ fn expand_handler(
         .collect();
     let ty_of = |i: usize| -> Type {
         match &roles[i] {
-            Role::This(t, _) | Role::Value(t) | Role::Ci(t, _) | Role::Op(t, _, _) => t.clone(),
+            Role::This(t, _)
+            | Role::Value(t)
+            | Role::Local(t, _)
+            | Role::Ci(t, _)
+            | Role::Op(t, _, _) => t.clone(),
             Role::Env => unreachable!(),
         }
     };
@@ -492,7 +602,10 @@ fn expand_handler(
             jni.extend(ci.map(param));
         }
         // (original [this] [args..])
-        Kind::ModifyReturnValue | Kind::ModifyConstant | Kind::ModifyExpressionValue => {
+        Kind::ModifyReturnValue
+        | Kind::ModifyConstant
+        | Kind::ModifyExpressionValue
+        | Kind::ModifyVariable => {
             let Some((&first, rest)) = values.split_first() else {
                 return Err(syn::Error::new_spanned(
                     &f.sig,
@@ -511,7 +624,7 @@ fn expand_handler(
         }
         // (operands.. [target args..] [this]): which values are target
         // args is decided per point by the injector (`values(n)`).
-        Kind::WrapWithCondition | Kind::ModifyReceiver => {
+        Kind::WrapWithCondition | Kind::ModifyReceiver | Kind::ModifyArgs => {
             if values.is_empty() {
                 return Err(syn::Error::new_spanned(
                     &f.sig,
@@ -536,6 +649,39 @@ fn expand_handler(
             }
             jni.extend(values.iter().copied().map(param));
         }
+    }
+
+    // Captured locals come last, whatever the injector.
+    let locals: Vec<(usize, LocalArgs)> = roles
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| match r {
+            Role::Local(_, l) => Some((i, l.clone())),
+            _ => None,
+        })
+        .collect();
+    jni.extend(locals.iter().map(|(i, _)| param(*i)));
+
+    // #[modify_args] returns a tuple with the new arguments; the native
+    // method returns them as an `Object[]`.
+    let new_args: Option<Vec<Type>> = match (&ret_ty, kind) {
+        (Type::Tuple(t), Kind::ModifyArgs) if !t.elems.is_empty() => {
+            Some(t.elems.iter().cloned().collect())
+        }
+        (_, Kind::ModifyArgs) => {
+            return Err(syn::Error::new_spanned(
+                &f.sig,
+                "a #[modify_args] handler returns the new arguments as a tuple, e.g. \
+                 `(i32, JString)`; `(i32,)` for one",
+            ));
+        }
+        _ => None,
+    };
+    if new_args.as_ref().is_some_and(|a| a.len() > values.len()) {
+        return Err(syn::Error::new_spanned(
+            &f.sig,
+            "the handler returns more arguments than it takes",
+        ));
     }
 
     // Trampoline.
@@ -576,6 +722,11 @@ fn expand_handler(
         quote!(#p::plain)
     };
     let ret_infer = infer_lifetimes(&ret_ty);
+    let ret_abi_value = if new_args.is_some() {
+        quote!(#p::IntoJni::into_abi(#p::Operands::into_array(__r, &mut *__env)?))
+    } else {
+        quote!(#p::IntoJni::into_abi(__r))
+    };
     // Errors point at the handler, but names resolve like those of the other
     // `quote!`s: a handler written by a `macro_rules!` has another hygiene.
     let sig_span = Span::call_site().located_at(f.sig.span());
@@ -591,7 +742,7 @@ fn expand_handler(
                 .with_env(|__env| -> ::core::result::Result<__R, ::patchit::Error> {
                     #(#converts)*
                     let __r: #ret_infer = #wrap(<#self_infer>::#fn_name(#(#call_args),*))?;
-                    ::core::result::Result::Ok(#p::cast(#p::IntoJni::into_abi(__r)))
+                    ::core::result::Result::Ok(#p::cast(#ret_abi_value))
                 })
                 .resolve::<#p::ThrowRuntimeExAndDefault>()
         }
@@ -608,8 +759,13 @@ fn expand_handler(
     };
     let jni_descs: Vec<_> = jni.iter().map(|j| desc_of(&j.ty)).collect();
     let jni_abis: Vec<_> = jni.iter().map(|j| abi_of(&j.ty)).collect();
-    let ret_desc = desc_of(&ret_ty);
-    let ret_abi = abi_of(&ret_ty);
+    let native_ret: Type = if new_args.is_some() {
+        syn::parse_quote!(::patchit::jni::objects::JObjectArray<'_>)
+    } else {
+        ret_ty.clone()
+    };
+    let ret_desc = desc_of(&native_ret);
+    let ret_abi = abi_of(&native_ret);
 
     // Target method selector: names from `method`, the descriptor (or its
     // parameter part) inferred from the signature when that is possible.
@@ -629,7 +785,7 @@ fn expand_handler(
     // `const` descriptor expressions).
     let sel_for = |d: &dyn Fn(&Type) -> TokenStream| -> (TokenStream, TokenStream) {
         let value_descs: Vec<TokenStream> = values.iter().map(|&i| d(&ty_of(i))).collect();
-        let ret_desc = d(&ret_ty);
+        let ret_desc = d(&native_ret);
         match kind {
             Kind::Inject if !values.is_empty() => {
                 let ret = match ci.map(|i| &roles[i]) {
@@ -653,7 +809,7 @@ fn expand_handler(
                     quote!(::core::option::Option::Some(#first)),
                 )
             }
-            Kind::ModifyConstant if values.len() > 1 => {
+            Kind::ModifyConstant | Kind::ModifyVariable if values.len() > 1 => {
                 let rest = &value_descs[1..];
                 (
                     quote!(::core::option::Option::Some(&[#(#rest),*]as &[&'static str])),
@@ -758,6 +914,21 @@ fn expand_handler(
             let n = values.len();
             quote!(#p::injectors::WrapWithCondition::new(__h).with_this(#has_this).values(#n))
         }
+        Kind::ModifyVariable => {
+            let args = has_args(1);
+            quote!(
+                #p::injectors::ModifyVariable::new(__h, __local.clone())
+                    .with_this(#has_this)
+                    .with_args(#args)
+            )
+        }
+        Kind::ModifyArgs => {
+            let n = values.len();
+            let k = new_args.as_ref().map_or(0, Vec::len);
+            quote!(
+                #p::injectors::ModifyArgs::new(__h).with_this(#has_this).values(#n).returns(#k)
+            )
+        }
         Kind::ModifyReceiver => {
             let n = values.len();
             quote!(#p::injectors::ModifyReceiver::new(__h).with_this(#has_this).values(#n))
@@ -854,10 +1025,51 @@ fn expand_handler(
         }
         _ => quote!(),
     };
+    // The new arguments must have the types of the old ones.
+    let args_check = match &new_args {
+        Some(new) => {
+            let new: Vec<_> = new.iter().map(&desc_of).collect();
+            let old: Vec<_> = values[..new.len()]
+                .iter()
+                .map(|&i| desc_of(&ty_of(i)))
+                .collect();
+            quote! {
+                const {
+                    #(
+                        ::core::assert!(
+                            #p::const_eq(#new, #old),
+                            "a #[modify_args] handler returns the types of the arguments it takes",
+                        );
+                    )*
+                }
+            }
+        }
+        None => quote!(),
+    };
+    // The variable of #[modify_variable].
+    let (local, at_fn) = if kind == Kind::ModifyVariable {
+        let sel = spec.local.selector(&desc_of(&ret_ty));
+        (
+            quote!(let __local = #sel;),
+            quote!(|__b: &::patchit::MixinBuilder<'_>, __s| __b.at_variable(&__s, &__local)),
+        )
+    } else {
+        (
+            quote!(),
+            quote!(|__b: &::patchit::MixinBuilder<'_>, __s| __b.at(&__s)),
+        )
+    };
+    let captures: Vec<_> = locals
+        .iter()
+        .map(|(i, l)| l.selector(&desc_of(&ty_of(*i))))
+        .collect();
     let build = quote! {
         {
             let __id = concat!(module_path!(), "::", #struct_name, "::", #fn_name_str);
             #op_check
+            #args_check
+            #local
+            let __at = #at_fn;
             let __desc = #p::desc(&[#(#jni_descs),*], #ret_desc);
             // Safety: the trampoline implements a static native method with
             // parameters `jni_descs` and return `ret_desc`; it is
@@ -872,7 +1084,10 @@ fn expand_handler(
             let mut __inj = #p::Injection::new(#fn_name_str, #injector) #(#extra)*;
             #(#selectors)*
             #(
-                __inj = __inj.at(__b.at(&#at_specs)?);
+                __inj = __inj.local(#captures);
+            )*
+            #(
+                __inj = __inj.at(__at(__b, #at_specs)?);
             )*
             __b.inject(__inj);
         }
@@ -933,6 +1148,9 @@ pub fn expand_impl(mut item: ItemImpl) -> syn::Result<TokenStream> {
         }
         f.attrs = keep;
         let Some((kind, attr)) = found else { continue };
+        // The target decides how many parameters there are.
+        f.attrs
+            .push(syn::parse_quote!(#[allow(clippy::too_many_arguments)]));
         let res = parse_spec(kind, &attr)
             .and_then(|spec| expand_handler(&self_ty, &struct_name, impl_local, f, spec));
         match res {

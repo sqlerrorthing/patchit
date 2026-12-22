@@ -8,6 +8,7 @@ public class Main {
     static final String[] CASES = {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
+        "Vars", "Args", "Locals", "LocalWrong", "Debug",
     };
 
     public static void main(String[] args) throws Exception {
@@ -98,6 +99,61 @@ class BridgeOnly extends Getter {
 class Generated {
     int m(int x) { return x; }
     static String run() { return "" + new Generated().m(1); }
+}
+
+/** Compiled without variable names, like all of this file. */
+class Vars {
+    static int head(int a, int b) { return a * 10 + b; }
+    static int store(int a) { int x = a + 1; long y = 2; x = x * 2; return x + (int) y; }
+    static int load(int a) { int x = a; return x + x; }
+    static String ref(String s, int n) { String t = s + n; return t; }
+    static int wrong(int a) { long y = 1; return a + (int) y; }
+    static String run() {
+        return head(1, 2) + " " + store(1) + " " + load(1) + " " + ref("a", 1) + " " + wrong(1);
+    }
+}
+
+class Args {
+    final String s;
+    Args(int a, String b, double c) { s = a + b + c; }
+    int add(int a, long b, byte c) { return a + (int) b * 10 + c * 100; }
+    int call(int k) { return add(1, 2L, (byte) 3) + k; }
+    static String make() { return new Args(1, "x", 2.5).s; }
+    static int one(int[] a) { return a.length; }
+    static int callOne() { return one(new int[1]); }
+    static int two(int a, int b) { return a + b; }
+    static int callTwo() { return two(1, 2); }
+    static String run() {
+        return new Args(0, "", 0).call(5) + " " + make() + " " + callOne() + " " + callTwo();
+    }
+}
+
+class Locals {
+    static String log = "";
+    int f = 3;
+    static int g(int x) { return x; }
+    int m(int a, String s) {
+        double d = a / 2.0;
+        int i = a * 2;
+        if (i > 100) return -1;
+        Object o = s;
+        int r = g(i) + 1;
+        return r;
+    }
+    /** {@code v} is in another slot at each call. */
+    static int slots(boolean b) {
+        if (b) { String v = "one"; return g(1); }
+        else { long pad = 0; String v = "two"; return g(2) + (int) pad; }
+    }
+    static String run() {
+        String r = new Locals().m(4, "s") + " " + slots(true) + slots(false);
+        return r + " " + log;
+    }
+}
+
+class LocalWrong {
+    static int m(int a) { long x = 5; return a + (int) x; }
+    static String run() { return "" + m(1); }
 }
 
 class Arrays_ {
