@@ -56,7 +56,7 @@ mod write;
 pub use access::AccessFlags;
 pub use build::{ClassBuilder, CodeBuilder, java_version};
 pub use error::{Error, Result};
-pub use frames::compute_frames;
+pub use frames::{SlotTypes, compute_frames};
 pub use hierarchy::{ClassHierarchy, ClassHierarchyExt, Hierarchy};
 pub use jstr::JStr;
 pub use maxs::compute_maxs;

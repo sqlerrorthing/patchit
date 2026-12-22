@@ -154,6 +154,7 @@ patched bytes out, plus extra classes to define and native methods to bind.
 Injection points and injectors are open traits. Built in: points `HEAD`,
 `CTOR_HEAD`, `RETURN`, `TAIL`, `INVOKE`, `INVOKE_ASSIGN`, `FIELD`, `NEW`
 (by class or by constructor, `Lcom/x/Foo;<init>(I)V`), `INVOKEDYNAMIC`,
+`ARRAY_GET`, `ARRAY_SET`, `ARRAY_LENGTH` (by field or array type),
 `LAMBDA` (creation of lambdas and method references), `CONCAT` (string
 concatenation, Java 9+), `CONSTANT`, `LOAD`, `STORE`, `JUMP`, `OPCODE`, each with `@Slice`, `ordinal` and `shift`
 (`BEFORE`/`AFTER`/`BY`); injectors `Inject` (with Mixin-style
@@ -329,6 +330,10 @@ fn reduced(value: f32) -> f32 { value * 0.5 }
 // any handler can read locals of the target method
 #[inject(method = "damage", at = invoke("setHealth"))]
 fn log(&self, #[local(ordinal = 1)] reduced: f32, #[local] source: Source) {}
+
+// and change those it takes by `&mut`
+#[inject(method = "damage", at = invoke("setHealth"))]
+fn cap(#[local(ordinal = 1)] reduced: &mut f32) { *reduced = reduced.min(10.0); }
 ```
 
 Locals are found from the debug table if the class has one, otherwise from
@@ -367,7 +372,9 @@ impl GameMixin {
 Defaults: numbers, `true`/`false`, string literals, `null`, a closure
 `|env| ..` or `|env, this| ..` returning a `Result`, or any expression. The
 Java name is the field's name in lowerCamelCase (`name = ".."` to choose
-it); fields are `private` unless marked `public`. Each field gets an
+it); fields are `private` unless marked `public`. `#[unique(static, default
+= ..)]` adds a field of the class, read with `Self::total(env)`; the mixin
+must then have a single target. Each field gets an
 accessor and a setter on the mixin type.
 
 Where the value lives depends on how the class was patched:

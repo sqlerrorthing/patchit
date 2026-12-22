@@ -626,11 +626,22 @@ pub fn compute_frames<'a>(
     desc: &JStr<'a>,
     hierarchy: &dyn ClassHierarchy,
 ) -> Result<()> {
-    analyze(code, class_name, access, name, desc, hierarchy, None).map(drop)
+    analyze(code, class_name, access, name, desc, hierarchy, &[]).map(drop)
 }
 
-/// [`compute_frames`], also returning the types of the locals at the label
-/// `probe` (`None` if it is unreachable).
+/// The verification types of the local variable and operand stack slots at
+/// one point of a method, see [`MethodNode::types_at`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotTypes<'a> {
+    /// One entry per slot: a `long`/`double` is followed by [`VType::Top`].
+    /// Slots past the end are unset.
+    pub locals: Vec<VType<'a>>,
+    /// Bottom first; a `long`/`double` is followed by [`VType::Top`].
+    pub stack: Vec<VType<'a>>,
+}
+
+/// [`compute_frames`], also returning the types at the labels `probes`
+/// (`None` for the unreachable ones).
 fn analyze<'a>(
     code: &mut Code<'a>,
     class_name: &JStr<'a>,
@@ -638,8 +649,8 @@ fn analyze<'a>(
     name: &[u8],
     desc: &JStr<'a>,
     hierarchy: &dyn ClassHierarchy,
-    probe: Option<Label>,
-) -> Result<Option<Vec<VType<'a>>>> {
+    probes: &[Label],
+) -> Result<Vec<Option<SlotTypes<'a>>>> {
     code.insns.retain(|i| !matches!(i, Insn::Frame(_)));
     widen_far_jumps(code)?;
 
@@ -791,10 +802,15 @@ fn analyze<'a>(
         }
     }
 
-    let probed = match &probe {
-        Some(l) => states[pos(l)?].as_ref().map(|s| s.locals.clone()),
-        None => None,
-    };
+    let probed = probes
+        .iter()
+        .map(|l| {
+            Ok(states[pos(l)?].as_ref().map(|s| SlotTypes {
+                locals: s.locals.clone(),
+                stack: s.stack.clone(),
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     // Which real instructions need a frame: block starts that are jump
     // targets or handlers, and code right after an unconditional transfer.
@@ -895,8 +911,21 @@ impl<'a> MethodNode<'a> {
         class_name: &JStr<'a>,
         hierarchy: &dyn ClassHierarchy,
     ) -> Result<Option<Vec<VType<'a>>>> {
+        let types = self.types_at(&[label], class_name, hierarchy)?.pop();
+        Ok(types.flatten().map(|t| t.locals))
+    }
+
+    /// The verification types of the local variables and the operand stack
+    /// at each of the labels; `None` for unreachable ones and if the method
+    /// has no code. The method is not changed.
+    pub fn types_at(
+        &self,
+        labels: &[Label],
+        class_name: &JStr<'a>,
+        hierarchy: &dyn ClassHierarchy,
+    ) -> Result<Vec<Option<SlotTypes<'a>>>> {
         let Some(code) = &self.code else {
-            return Ok(None);
+            return Ok(vec![None; labels.len()]);
         };
         analyze(
             &mut code.clone(),
@@ -905,7 +934,7 @@ impl<'a> MethodNode<'a> {
             self.name.as_bytes(),
             &self.desc,
             hierarchy,
-            Some(label),
+            labels,
         )
     }
 

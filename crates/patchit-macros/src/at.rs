@@ -5,6 +5,7 @@
 //! invoke("Lcom/x/Hud;draw(I)V", ordinal = 1, shift = after)
 //! invoke_assign("Lcom/x/Hud;width()I")      // after the call and the store of its result
 //! field("Lcom/x/Player;speed:F", get)       // get | put | get_static | put_static
+//! array_get("Lcom/x/Inv;slots") | array_set(type = "[I") | array_length   // both optional
 //! new("com/x/Foo") | new("Lcom/x/Foo;<init>(I)V")
 //! invokedynamic | invokedynamic("run()Ljava/lang/Runnable;")
 //! lambda("java/lang/Runnable", method = "Lcom/x/Hud;draw")   // both optional
@@ -118,6 +119,9 @@ const POINTS: &[(&str, &[&str], Option<&str>)] = &[
     ("invoke", &["target", "opcode"], Some("target")),
     ("invoke_assign", &["target", "opcode"], Some("target")),
     ("field", &["target", "opcode"], Some("target")),
+    ("array_get", &["target", "type"], None),
+    ("array_set", &["target", "type"], None),
+    ("array_length", &["target", "type"], None),
     ("new", &["target", "class"], None),
     ("invokedynamic", &["target"], None),
     ("lambda", &["target", "method"], None),
@@ -313,6 +317,10 @@ impl AtExpr {
                                 t = crate::remap::member_ref(&t)
                                     .map_err(|e| syn::Error::new_spanned(v, e))?;
                             }
+                            if raw_name.starts_with("array_") && key == "type" {
+                                t = crate::remap::desc(&t)
+                                    .map_err(|e| syn::Error::new_spanned(v, e))?;
+                            }
                             calls.push(quote!(.arg(#key, #t)));
                         }
                     }
@@ -404,6 +412,8 @@ mod tests {
             quote!(invokedynamic("run")),
             quote!(lambda("java/lang/Runnable", method = "m")),
             quote!(concat(ordinal = 1)),
+            quote!(array_get),
+            quote!(array_set("Lx/A;f", type = "[I", ordinal = 1)),
             quote!(constant(int = 1)),
             quote!(constant(null)),
             quote!(load(index = 2)),

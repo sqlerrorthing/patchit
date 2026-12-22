@@ -10,6 +10,7 @@ pub use patchit_inject::injectors;
 pub use patchit_inject::{AtSpec, Handler, Injection, MemberRef, Shift};
 
 pub use crate::binding::{BoundClass, Callers, Entered, Member, MemberKind, borrowed, enter};
+pub use crate::cell::{cell_desc, cell_get, cell_set};
 pub use crate::operation::Operands;
 pub use patchit_inject::injectors::LocalSelector;
 pub use patchit_macros::__bind_class;
@@ -144,6 +145,15 @@ impl<T> SameType<T> for T {}
 pub fn same_type<A: SameType<B>, B>() {}
 
 // ---- #[unique] fields ----
+
+/// The class object that holds a static unique field.
+pub fn class_object(
+    class: &'static BoundClass,
+    env: &crate::Env<'_>,
+) -> crate::Result<&'static jni::objects::JObject<'static>> {
+    let class = class.lookup(env, &jni::refs::LoaderContext::None)?;
+    Ok(class.as_ref())
+}
 
 pub use crate::unique::UniqueSpec;
 pub use patchit_classfile::{AccessFlags, Constant};

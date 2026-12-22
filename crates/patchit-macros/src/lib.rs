@@ -270,7 +270,16 @@ fn expand_mixin(args: MixinArgs, item: ItemStruct) -> syn::Result<TokenStream2> 
     };
     let jobject = quote!(::patchit::jni::objects::JObject);
     let jni = quote!(::patchit::jni);
-    let (unique_items, unique_builds) = unique::expand(name, &unique_fields);
+    if targets.len() > 1 {
+        if let Some(f) = unique_fields.iter().find(|f| f.is_static) {
+            return Err(syn::Error::new(
+                f.rust.span(),
+                "a static #[unique] field needs a mixin with one target: each target would \
+                 have a field of its own",
+            ));
+        }
+    }
+    let (unique_items, unique_builds) = unique::expand(name, &unique_fields, &targets[0]);
     let mutable = &args.mutable;
     let unique_fn = if unique_fields.is_empty() && mutable.is_empty() {
         quote!()

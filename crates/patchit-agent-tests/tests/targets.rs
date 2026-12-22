@@ -30,7 +30,11 @@ const EXPECTED: &[&str] = &[
     "Creates = a-1 [[in]31]33 (one)two2 null b6v caught",
     "CtorCall = super",
     "Dynamic = hp_3/90;hp_2/90;hp_1/90; 7b 8,bb c? a11. <11><21><21> r t R ",
-    "Loaders = 1020:true:11:35 2040:true:21:35",
+    "Mutable = 1 true-1b-2-0.51.0E103s!1099511627776 2 12 24 3",
+    "Elements = 742 2007 [5, 2, 3] [51, 22, 33] <b>1 -3 [[1, 18], [3, 4]] false6 31 caught",
+    "Statics = 15,20,2004",
+    "StaticsNoInit = 2,4",
+    "Loaders = 1020:true:11:35:12 2040:true:21:35:24",
     "Report = 8 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 

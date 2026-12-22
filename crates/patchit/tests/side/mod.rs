@@ -12,10 +12,12 @@ use patchit::unique::{self, Storage, UniqueSpec};
 const HITS: UniqueSpec = UniqueSpec {
     name: "patchitHits",
     desc: "I",
+    is_static: false,
 };
 const NAME: UniqueSpec = UniqueSpec {
     name: "patchitName",
     desc: "Ljava/lang/String;",
+    is_static: false,
 };
 
 fn new_object<'local>(env: &mut Env<'local>) -> Result<JObject<'local>> {

@@ -51,6 +51,8 @@
 //!     last: JString,
 //! }
 //! // in a handler: let n = self.hits(env)?; self.set_hits(env, n + 1)?;
+//! // #[unique(static, default = 0)] total: i32 is a field of the class:
+//! // Self::total(env)?
 //! ```
 //!
 //! A class patched while loading gets real fields, set in its constructors
@@ -129,7 +131,7 @@
 //! |-----------|--------|---------|----------------------|
 //! | `#[inject(method, at = head, cancellable)]` | the target's args (all or none) | `()`, `bool` if cancellable without `CallbackInfo` | `name(args)` / `name(args)ret` with a `CallbackInfo*` |
 //! | `#[modify_return_value(method, at = return)]` | original value, then the target's args | the new value | `name(args)ret` when args are taken |
-//! | `#[redirect(method, at)]` | the call's receiver (instance calls) and args, the field access's operands, or the constructor's args (`at = new(..)`) | what the operation returns | — |
+//! | `#[redirect(method, at)]` | the call's receiver (instance calls) and args, the operands of a field or array access, or the constructor's args (`at = new(..)`) | what the operation returns | — |
 //! | `#[modify_arg(method, at, index)]` | the argument, or all args of the call | the new argument | — |
 //! | `#[modify_args(method, at)]` | all args of the call, then optionally the target's args | a tuple with the call's new args: `(i32, JString)`, `(i32,)` for one | — |
 //! | `#[modify_variable(method, at, ordinal = 1)]` | the variable, then the target's args | its new value | `name(args)` when args are taken |
@@ -146,8 +148,10 @@
 //! "hp")]` (if the class was compiled with `-g`); `args_only` looks at the
 //! parameters only. `#[modify_variable]` picks its variable with the same
 //! keys, and with `at = load` / `at = store` acts on the loads or stores of
-//! that variable; at other points it changes the variable itself. The
-//! value passed is a copy: use `#[modify_variable]` to change it.
+//! that variable; at other points it changes the variable itself. A handler
+//! of any injector can change a local it takes by `&mut`: `#[local] hp: &mut
+//! i32`. The new value is stored when the handler returns, and not if it
+//! throws.
 //!
 //! The MixinExtras injectors (`wrap_operation`, `modify_expression_value`,
 //! `wrap_with_condition`, `modify_receiver`) chain: several handlers on the
@@ -167,7 +171,9 @@
 //! `tail`, `return`, `invoke("Lowner;name(desc)")`,
 //! `invoke_assign("Lowner;name(desc)")` (after the call and the store of
 //! its result), `field("Lowner;name:T", get)`, `new("owner")` or
-//! `new("Lowner;<init>(desc)")`, `concat` (`"a" + b`),
+//! `new("Lowner;<init>(desc)")`, `array_get("Lowner;field")`, `array_set(..)`
+//! and `array_length(..)` (accesses of the arrays in that field, or of all
+//! arrays; `type = "[I"` for those of a type), `concat` (`"a" + b`),
 //! `lambda("java/lang/Runnable", method = "Lowner;name")`,
 //! `invokedynamic("name(desc)")`, `constant(int = 1)`, `load(index = 3)`,
 //! `store(..)`, `jump(opcode = ifeq)`, `opcode(opcode = athrow)`,
@@ -193,6 +199,7 @@
 pub mod agent;
 mod binding;
 mod callback;
+mod cell;
 mod error;
 mod mapped;
 mod mixin;

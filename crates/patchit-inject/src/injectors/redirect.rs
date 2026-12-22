@@ -19,6 +19,9 @@ use super::operand::{replace, replaceable};
 /// | `putfield O.f:T` | `(LO;T [this])V` |
 /// | `getstatic O.f:T` | `([this])T` |
 /// | `putstatic O.f:T` | `(T [this])V` |
+/// | `a[i]` of a `T[]` | `([T I [this])T` |
+/// | `a[i] = v` | `([T I T [this])V` |
+/// | `a.length` | `([T [this])I` |
 /// | `new O(A)` | `(A [this])LO;` |
 /// | `invokedynamic m(A)R` | `(A [this])R` |
 ///

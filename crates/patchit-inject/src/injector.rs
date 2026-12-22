@@ -18,7 +18,7 @@ use patchit_classfile::{
 
 use crate::error::{ErrorKind, Location, Result};
 use crate::handler::{Callee, Handler, HandlerSink};
-use crate::local::{LocalSelector, Slots};
+use crate::local::{CapturedLocal, LocalSelector, Slots};
 use crate::transformer::GeneratedClass;
 
 /// Modifies a target method at the instructions selected by the injection
@@ -132,9 +132,8 @@ pub struct InjectContext<'c, 'a> {
     pub(crate) location: &'c Location,
     pub(crate) this_type: Option<&'c str>,
     pub(crate) hierarchy: DynHierarchy<'c>,
-    /// `(type, slot)` of the captured locals, the same for all points of
-    /// this call.
-    pub(crate) locals: Vec<(String, u16)>,
+    /// The captured locals, the same for all points of this call.
+    pub(crate) locals: Vec<CapturedLocal>,
 }
 
 #[derive(Clone, Copy)]
@@ -354,7 +353,7 @@ impl<'c, 'a> InjectContext<'c, 'a> {
             return self.shared.sink.resolve(self.class, handler, desc);
         }
         let close = desc.find(')').unwrap_or(desc.len());
-        let locals: String = self.locals.iter().map(|(ty, _)| ty.as_str()).collect();
+        let locals: String = self.locals.iter().map(CapturedLocal::param).collect();
         let desc = format!("{}{locals}{}", &desc[..close], &desc[close..]);
         let mut callee = self.shared.sink.resolve(self.class, handler, &desc)?;
         callee.locals.clone_from(&self.locals);

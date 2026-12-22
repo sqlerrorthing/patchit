@@ -29,6 +29,33 @@ pub struct LocalSelector {
     pub name: Option<String>,
     pub ordinal: Option<usize>,
     pub args_only: bool,
+    /// The handler may change the variable: for
+    /// [`Injection::local`](crate::Injection::local), the parameter is an
+    /// array with one element, the value, which is stored back when the
+    /// handler returns. Its type is `[T` for a primitive `T` and
+    /// `[Ljava/lang/Object;` for references.
+    pub mutable: bool,
+}
+
+/// A local variable passed to a handler.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CapturedLocal {
+    /// Field type.
+    pub ty: String,
+    pub slot: u16,
+    /// See [`LocalSelector::mutable`].
+    pub mutable: bool,
+}
+
+impl CapturedLocal {
+    /// The type of the handler's parameter.
+    pub fn param(&self) -> &str {
+        if self.mutable {
+            LocalSelector::cell_desc(&self.ty)
+        } else {
+            &self.ty
+        }
+    }
 }
 
 /// What is known about the slots at a point beyond the debug table.
@@ -141,6 +168,28 @@ impl LocalSelector {
     pub fn args_only(mut self) -> Self {
         self.args_only = true;
         self
+    }
+
+    /// See [`mutable`](Self::mutable).
+    pub fn mutable(mut self) -> Self {
+        self.mutable = true;
+        self
+    }
+
+    /// The descriptor of the array a [`mutable`](Self::mutable) variable of
+    /// type `ty` is passed in.
+    pub fn cell_desc(ty: &str) -> &'static str {
+        match ty {
+            "Z" => "[Z",
+            "B" => "[B",
+            "C" => "[C",
+            "S" => "[S",
+            "I" => "[I",
+            "J" => "[J",
+            "F" => "[F",
+            "D" => "[D",
+            _ => "[Ljava/lang/Object;",
+        }
     }
 
     /// The slot of the selected variable at index `at` of the method's code,

@@ -541,6 +541,217 @@ impl DynamicMixin {
 }
 
 patchit::java_class! {
+    pub Mutable => t.Mutable,
+    methods { static fn fail() },
+    fields { static log: JString },
+}
+patchit::java_class! { pub Elements => t.Elements }
+patchit::java_class! { pub Statics => t.Statics, fields { static base: jint } }
+
+#[mixin(target = Mutable)]
+struct MutableMixin;
+
+#[mixin_impl]
+impl MutableMixin {
+    /// One of each type, next to a plain local.
+    #[inject(method = "all", at = invoke("log"))]
+    #[allow(clippy::too_many_arguments)]
+    fn all(
+        env: &mut Env,
+        #[local(ordinal = 0)] a: &mut i32,
+        #[local] s: &mut JString,
+        #[local] l: &mut i64,
+        #[local(index = 4)] z: &mut bool,
+        #[local(index = 5)] b: &mut i8,
+        #[local(index = 6)] c: &mut u16,
+        #[local(index = 7)] h: &mut i16,
+        #[local] f: &mut f32,
+        #[local] d: &mut f64,
+        #[local] arr: &mut JIntArray,
+        #[local(ordinal = 0)] old: i32,
+    ) -> Result<()> {
+        assert_eq!(
+            (*a, *l, *z, *b, *c, *h, *f, *d),
+            (1, 5, false, 1, 97, 2, 1.5, 2.5)
+        );
+        (*a, *l, *z, *b, *c, *h) = (old + 1, 1 << 40, true, -1, 98, -2);
+        (*f, *d) = (-0.5, 1e10);
+        *arr = env.new_int_array(3)?;
+        *s = env.new_string(format!("{s}!"))?;
+        Ok(())
+    }
+
+    /// Together with a callback that may cancel.
+    #[inject(method = "cancel", at = return, cancellable)]
+    fn cancel(
+        env: &mut Env,
+        ci: &mut CallbackInfoReturnable<i32>,
+        #[local] a: &mut i32,
+    ) -> Result<()> {
+        *a += 10;
+        Ok(ci.set_return_value(env, *a)?)
+    }
+
+    /// With an injector that returns a value; ends the loop early.
+    #[wrap_operation(method = "loop", at = invoke("twice"))]
+    fn in_loop(
+        env: &mut Env,
+        x: i32,
+        original: Operation<i32>,
+        #[local(ordinal = 2)] i: &mut i32,
+    ) -> Result<i32> {
+        if *i == 2 {
+            *i = 8;
+        }
+        Ok(original.call(env, (x,))?)
+    }
+
+    /// Nothing is stored when the handler throws.
+    #[inject(method = "thrown", at = invoke("twice"))]
+    fn thrown(env: &mut Env, #[local] a: &mut i32) -> Result<()> {
+        *a = 100;
+        Ok(Mutable::fail(env)?)
+    }
+}
+
+#[mixin(target = Elements)]
+struct ElementsMixin;
+
+#[mixin_impl]
+impl ElementsMixin {
+    /// Not the element of `other`.
+    #[redirect(method = "get", at = array_get("Lt/Elements;slots"))]
+    fn get(env: &mut Env, a: JIntArray, i: i32) -> Result<i32> {
+        let mut v = [0];
+        a.get_region(env, i, &mut v)?;
+        Ok(v[0] + 40)
+    }
+
+    #[modify_expression_value(method = "viaLocal", at = array_get("slots"))]
+    fn via_local(original: i32) -> i32 {
+        original * 1000
+    }
+
+    #[wrap_with_condition(method = "set", at = array_set("slots"))]
+    fn set(_a: JIntArray, _i: i32, v: i32) -> bool {
+        v > 0
+    }
+
+    /// Both accesses of `slots[i] += v`.
+    #[wrap_operation(method = "add", at = array_get("slots"))]
+    fn add_get(env: &mut Env, a: JIntArray, i: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a, i))? * 10)
+    }
+
+    #[wrap_operation(method = "add", at = array_set("slots"))]
+    fn add_set(env: &mut Env, a: JIntArray, i: i32, v: i32, original: Operation<()>) -> Result<()> {
+        Ok(original.call(env, (a, i, v + i))?)
+    }
+
+    #[wrap_operation(method = "name", at = array_get(type = "[Ljava/lang/String;"))]
+    fn name(
+        env: &mut Env,
+        a: JObjectArray<JString>,
+        i: i32,
+        original: Operation<JString>,
+    ) -> Result<JString> {
+        let s = original.call(env, (a, i))?;
+        Ok(env.new_string(format!("<{s}>"))?)
+    }
+
+    /// The inner array of an array of arrays.
+    #[modify_expression_value(method = "cell", at = array_get("grid", type = "[J"))]
+    fn cell(original: i64) -> i64 {
+        -original
+    }
+
+    #[redirect(method = "setCell", at = array_set("grid"))]
+    fn set_cell(env: &mut Env, a: JLongArray, i: i32, v: i64) -> Result<()> {
+        Ok(a.set_region(env, i, &[v * 2])?)
+    }
+
+    #[modify_expression_value(method = "flag", at = array_get)]
+    fn flag(original: bool) -> bool {
+        !original
+    }
+
+    #[wrap_operation(method = "byteAt", at = array_get)]
+    fn byte_at(env: &mut Env, a: JByteArray, i: i32, original: Operation<i8>) -> Result<i8> {
+        Ok(original.call(env, (a, i))? + 1)
+    }
+
+    #[wrap_operation(method = "len", at = array_length("slots"))]
+    fn len(env: &mut Env, a: JIntArray, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (a,))? * 10)
+    }
+
+    /// An exception of the access passes through.
+    #[wrap_operation(method = "bounds", at = array_get("names"))]
+    fn bounds(
+        env: &mut Env,
+        a: JObjectArray<JString>,
+        i: i32,
+        original: Operation<JString>,
+    ) -> Result<JString> {
+        Ok(original.call(env, (a, i))?)
+    }
+}
+
+/// Fields of the class, with each kind of default.
+#[mixin(target = Statics)]
+struct StaticsMixin {
+    #[unique(static, default = 10)]
+    total: i32,
+    #[unique(static, default = "s")]
+    text: JString,
+    #[unique(static, default = |env| env.new_string("made"))]
+    made: JString,
+    #[unique(static, default = null, public)]
+    last: JObject,
+    #[unique(default = 3)]
+    own: i32,
+}
+
+#[mixin_impl]
+impl StaticsMixin {
+    #[modify_return_value(method = "next")]
+    fn next(env: &mut Env, original: i32) -> Result<i32> {
+        let n = Self::total(env)? + original;
+        Self::set_total(env, n)?;
+        let (text, made) = (Self::text(env)?, Self::made(env)?);
+        let first = Self::last(env)?.is_null();
+        assert_eq!(first, text.to_string() == "s");
+        assert!(made.to_string().starts_with("made"));
+        let text = env.new_string(format!("{text}+"))?;
+        Self::set_text(env, text)?;
+        Self::set_last(env, made.into())?;
+        Ok(n)
+    }
+
+    #[modify_return_value(method = "inst")]
+    fn inst(&self, env: &mut Env, original: i32) -> Result<i32> {
+        assert_eq!(Self::text(env)?.to_string(), "s++");
+        Ok(original + self.own(env)? + Self::total(env)? * 100)
+    }
+}
+
+#[mixin(target = "t/StaticsNoInit")]
+struct StaticsNoInitMixin {
+    #[unique(static, default = 1i64 + 1)]
+    n: i64,
+}
+
+#[mixin_impl]
+impl StaticsNoInitMixin {
+    #[modify_return_value(method = "next")]
+    fn next(env: &mut Env, _original: i32) -> Result<i32> {
+        let n = Self::n(env)?;
+        Self::set_n(env, n * 2)?;
+        Ok(n as i32)
+    }
+}
+
+patchit::java_class! {
     pub Twice => t.Twice,
     constructors { fn new(hp: jint) },
     methods { fn twice() -> jint },
@@ -549,7 +760,10 @@ patchit::java_class! {
 
 /// The bindings must use the copy of the class the handler runs for.
 #[mixin(target = Twice)]
-struct TwiceMixin;
+struct TwiceMixin {
+    #[unique(static, default = 0)]
+    count: i32,
+}
 
 #[mixin_impl]
 impl TwiceMixin {
@@ -558,6 +772,14 @@ impl TwiceMixin {
         let new = Twice::new(env, self.hp(env)? + 1)?;
         Twice::set_last(env, &new)?;
         Ok(Twice::id(env)? * 1000 + self.twice(env)?)
+    }
+
+    /// Each copy of the class has a field of its own.
+    #[modify_return_value(method = "count")]
+    fn count_calls(env: &mut Env, _original: i32) -> Result<i32> {
+        let n = Self::count(env)? + Twice::id(env)?;
+        Self::set_count(env, n)?;
+        Ok(n)
     }
 
     /// A binding in and out, with no lifetimes written.

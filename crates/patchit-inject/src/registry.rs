@@ -156,6 +156,8 @@ impl PointRegistry {
     /// A registry with the built-in points: `HEAD`, `CTOR_HEAD`, `RETURN`,
     /// `TAIL`, `INVOKE`, `INVOKE_ASSIGN`, `FIELD`, `NEW` (target: a class,
     /// or a constructor `Lcom/x/Foo;<init>(I)V`; or arg `class`),
+    /// `ARRAY_GET`, `ARRAY_SET`, `ARRAY_LENGTH` (target: the field that
+    /// holds the array; arg `type`: the array's type; both optional),
     /// `INVOKEDYNAMIC` (target optional), `LAMBDA` (target: the functional
     /// interface; arg `method`: what it calls), `CONCAT`,
     /// `CONSTANT`, `LOAD`, `STORE` (args `index`, `type`), `JUMP` and
@@ -184,6 +186,19 @@ impl PointRegistry {
                 opcode: s.opcode,
             }))
         });
+        for (name, op) in [
+            ("ARRAY_GET", ArrayOp::Get),
+            ("ARRAY_SET", ArrayOp::Set),
+            ("ARRAY_LENGTH", ArrayOp::Length),
+        ] {
+            r.register(name, move |s| {
+                Ok(Arc::new(ArrayAccess {
+                    op,
+                    field: s.target.as_ref().map(|_| s.member()).transpose()?,
+                    ty: s.args.get("type").cloned(),
+                }))
+            });
+        }
         r.register("NEW", |s| {
             let (class, desc) = match s
                 .target

@@ -24,9 +24,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use patchit_classfile::opcode::array_type;
 use patchit_classfile::{AccessFlags, ClassNode, CodeBuilder, Insn, JStr, MethodNode, Opcode};
 
 use crate::error::{ErrorKind, Result};
+use crate::local::CapturedLocal;
+use crate::runtime::boxing;
 use crate::transformer::GeneratedClass;
 
 /// Identifies a Rust handler. The runtime maps ids to function pointers;
@@ -101,17 +104,29 @@ pub struct Callee {
     pub name: String,
     pub desc: String,
     pub interface: bool,
-    /// `(type, slot)` of the locals passed as last arguments
+    /// The locals passed as last arguments
     /// ([`Injection::local`](crate::Injection::local)).
-    pub locals: Vec<(String, u16)>,
+    pub locals: Vec<CapturedLocal>,
 }
 
 impl Callee {
     /// Emits loads of [`locals`](Self::locals), then `invokestatic` of this
-    /// method. The other arguments must be on the stack.
+    /// method, then stores of the locals the handler may change. The other
+    /// arguments must be on the stack; the result is left there.
     pub fn emit<'a>(&self, b: &mut CodeBuilder<'_, 'a>) {
-        for (ty, slot) in &self.locals {
-            b.load(ty, *slot);
+        let mut cells = Vec::new();
+        for l in &self.locals {
+            if !l.mutable {
+                b.load(&l.ty, l.slot);
+                continue;
+            }
+            // T[] cell = {local};
+            let (new, _, store) = element_insns(&l.ty);
+            let cell = b.new_local(l.param());
+            b.iconst(1).emit(new).astore(cell);
+            b.aload(cell).iconst(0).load(&l.ty, l.slot);
+            b.emit(Insn::Simple(store)).aload(cell);
+            cells.push((l, cell));
         }
         b.emit(Insn::Method {
             op: Opcode::Invokestatic,
@@ -120,7 +135,37 @@ impl Callee {
             desc: JStr::from(self.desc.clone()),
             interface: self.interface,
         });
+        for (l, cell) in cells {
+            // local = (T) cell[0];
+            let (_, load, _) = element_insns(&l.ty);
+            b.aload(cell).iconst(0).emit(Insn::Simple(load));
+            if load == Opcode::Aaload {
+                boxing::unbox_value(b, &l.ty);
+            }
+            b.store(&l.ty, l.slot);
+        }
     }
+}
+
+/// How to create an array for elements of type `ty` (`Object[]` for
+/// references), and to load and store them.
+fn element_insns(ty: &str) -> (Insn<'static>, Opcode, Opcode) {
+    use Opcode::*;
+    let (kind, load, store) = match ty {
+        "Z" => (array_type::BOOLEAN, Baload, Bastore),
+        "B" => (array_type::BYTE, Baload, Bastore),
+        "C" => (array_type::CHAR, Caload, Castore),
+        "S" => (array_type::SHORT, Saload, Sastore),
+        "I" => (array_type::INT, Iaload, Iastore),
+        "J" => (array_type::LONG, Laload, Lastore),
+        "F" => (array_type::FLOAT, Faload, Fastore),
+        "D" => (array_type::DOUBLE, Daload, Dastore),
+        _ => {
+            let new = Insn::Type(Anewarray, "java/lang/Object".into());
+            return (new, Aaload, Aastore);
+        }
+    };
+    (Insn::Int(Newarray, kind), load, store)
 }
 
 /// Where native methods for [`Handler::Native`] are declared.
