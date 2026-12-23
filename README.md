@@ -16,6 +16,7 @@ The repository is a Cargo workspace; crates live in `crates/`.
 | [`patchit-mapped-example`](crates/patchit-mapped-example) | Example: mixins in named identifiers against obfuscated classes, mappings picked by Cargo features |
 | [`patchit-agent-example`](crates/patchit-agent-example) | Example: mixins built into a JVMTI agent, loaded with `-agentpath`, attached to a running JVM, or started by a host (library mode) |
 | [`patchit-agent-tests`](crates/patchit-agent-tests) | Tests: mixins against many kinds of targets, on load and attached |
+| [`patchit-unhook-tests`](crates/patchit-unhook-tests) | Tests: removing the patches from a running JVM and unloading the library |
 
 ## `patchit-classfile`
 
@@ -585,6 +586,7 @@ the JVM, instead of the JVM loading it as an agent. `patchit::library!`
 ```c
 jint patchit_init(JavaVM *vm, const char *options, void *context);      // attaches the thread if needed
 jint patchit_init_env(JNIEnv *env, const char *options, void *context); // the calling thread's env
+jint patchit_unhook(jint timeout_ms);                                   // removes the patches, see below
 ```
 
 `0` means success. `context` is any instance of the host's, given to the
@@ -602,6 +604,43 @@ never from `DllMain`). No `-XX:+EnableDynamicAgentLoading` is needed.
 `tests/native_host.rs` (a JVM created through the invocation API, the
 library opened with `libloading`, `patchit_init(vm, "verbose",
 &HostConfig { .. })`).
+
+### Unhook: taking the patches out and unloading the library
+
+```rust
+// On a thread of the mod, not in a handler:
+patchit::agent::unhook()?;            // or unhook_timeout(..); from C: patchit_unhook(ms)
+// now the host may call dlclose / FreeLibrary
+
+// Windows, an injected DLL that unloads itself; can be called anywhere:
+unsafe { patchit::agent::unload(patchit::agent::UNHOOK_TIMEOUT, || { /* end own threads */ })? };
+```
+
+`unhook` gives the patched classes their original code back, waits until no
+thread is in a handler or in a patched method called earlier, unbinds the
+natives and turns the JVMTI events off. If something still needs the
+library when the time is up, it returns an error that names the method and
+the thread, and **the library must stay loaded**; call it again later to
+finish.
+
+After it, the mod (or a new build of it) can be loaded into the same JVM
+again. Limits:
+
+* What handlers did to the state of the game stays.
+* A class that was patched while it loaded keeps the added natives and
+  `#[unique]` fields, unused: the JVM does not let them go. Their names are
+  kept in system properties `patchit.kept.*`, for the next start. Until
+  then, another JVMTI agent cannot retransform such a class.
+* End the mod's own threads before unloading. A thread that attached itself
+  with `attach_current_thread` calls the library when it ends;
+  `attach_current_thread_for_scope` avoids that.
+* A few JNI references to classes used by bindings are not released.
+* A library that the JVM loaded as an agent (`-agentpath`, `jcmd`) or with
+  `System.load` can be unhooked, but it is the JVM that holds it.
+
+`crates/patchit-unhook-tests` runs it in a JVM, over and over, with other
+threads calling patched methods and loading patched classes, and checks
+that the library is gone from the process.
 
 ## Examples
 

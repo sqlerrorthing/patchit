@@ -72,6 +72,6 @@ fn mod_registers_on_load_and_installs_with_the_jvm() {
     let r = unsafe { start(vm.get_raw(), std::ptr::null_mut()) };
     assert_ne!(r, 0);
 
-    // The JVM keeps natives of the library: never unload it.
+    // The JVM keeps natives of the library: not unloaded without `unhook`.
     std::mem::forget(lib);
 }

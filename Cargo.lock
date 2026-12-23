@@ -271,6 +271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "patchit-unhook-tests"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "libloading",
+ "patchit",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
