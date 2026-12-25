@@ -1,0 +1,30 @@
+[package]
+name = "patchit-unhook-tests"
+description = "Tests of removing the patches from a running JVM and unloading the library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# `rlib` too, so that `cargo test` builds the library for the tests.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+patchit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tracing-subscriber.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+tracing.workspace = true
+
+[dev-dependencies]
+jni = { version = "=0.22.4", features = ["invocation"] }
+libloading = "0.8"
+
+[lints.rust]
+missing_debug_implementations = "warn"

@@ -7,7 +7,7 @@
 use std::ffi::{c_char, c_int, c_uchar, c_void};
 use std::fmt;
 
-use jni::sys::{jclass, jint, jlong, jobject};
+use jni::sys::{jclass, jfieldID, jint, jlong, jmethodID, jobject};
 
 /// `jvmtiEnv`: a pointer to the function table.
 pub type jvmtiEnv = *const Interface;
@@ -103,6 +103,10 @@ impl Default for EventCallbacks {
 }
 
 impl EventCallbacks {
+    /// No callbacks at all.
+    pub fn none() -> Self {
+        Self::default()
+    }
     pub fn vm_init(&mut self, f: VmInit) -> &mut Self {
         self.cb[(JVMTI_EVENT_VM_INIT - FIRST_EVENT) as usize] = f as *const c_void;
         self
@@ -185,6 +189,20 @@ fn check(e: jvmtiError) -> Result<()> {
     if e == 0 { Ok(()) } else { Err(JvmtiError(e)) }
 }
 
+#[repr(C)]
+struct FrameInfo {
+    method: jmethodID,
+    location: jlong,
+}
+
+#[repr(C)]
+struct StackInfo {
+    thread: jobject,
+    state: jint,
+    frames: *const FrameInfo,
+    frame_count: jint,
+}
+
 /// A JVMTI environment. Valid for the lifetime of the JVM; its functions
 /// may be called from any thread.
 #[derive(Clone, Copy)]
@@ -263,6 +281,112 @@ impl Jvmti {
             .into_owned();
         self.deallocate(sig.cast());
         Ok(s)
+    }
+
+    /// Takes a C string allocated by JVMTI.
+    unsafe fn take_string(&self, p: *mut c_char) -> String {
+        // Safety: NUL terminated, allocated by JVMTI.
+        let s = unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .into_owned();
+        self.deallocate(p.cast());
+        s
+    }
+
+    /// Functions 53 and 60: name and descriptor of the fields a class
+    /// declares, in class file order.
+    pub fn class_fields(&self, class: jclass) -> Result<Vec<(String, String)>> {
+        let mut n: jint = 0;
+        let mut p: *mut jfieldID = std::ptr::null_mut();
+        let f = func!(self, 53, fn(jclass, *mut jint, *mut *mut jfieldID));
+        check(unsafe { f(self.0, class, &mut n, &mut p) })?;
+        let ids = unsafe { std::slice::from_raw_parts(p, n as usize) }.to_vec();
+        self.deallocate(p.cast());
+        let f = func!(
+            self,
+            60,
+            fn(jclass, jfieldID, *mut *mut c_char, *mut *mut c_char, *mut *mut c_char)
+        );
+        ids.into_iter()
+            .map(|id| {
+                let (mut name, mut sig) = (std::ptr::null_mut(), std::ptr::null_mut());
+                let none = std::ptr::null_mut();
+                check(unsafe { f(self.0, class, id, &mut name, &mut sig, none) })?;
+                Ok(unsafe { (self.take_string(name), self.take_string(sig)) })
+            })
+            .collect()
+    }
+
+    /// Function 52: the methods a class declares.
+    pub fn class_methods(&self, class: jclass) -> Result<Vec<(String, String)>> {
+        let mut n: jint = 0;
+        let mut p: *mut jmethodID = std::ptr::null_mut();
+        let f = func!(self, 52, fn(jclass, *mut jint, *mut *mut jmethodID));
+        check(unsafe { f(self.0, class, &mut n, &mut p) })?;
+        let ids = unsafe { std::slice::from_raw_parts(p, n as usize) }.to_vec();
+        self.deallocate(p.cast());
+        ids.into_iter().map(|id| self.method_name(id)).collect()
+    }
+
+    /// Function 64: name and descriptor.
+    pub fn method_name(&self, method: jmethodID) -> Result<(String, String)> {
+        let (mut name, mut sig) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let f = func!(
+            self,
+            64,
+            fn(jmethodID, *mut *mut c_char, *mut *mut c_char, *mut *mut c_char)
+        );
+        check(unsafe { f(self.0, method, &mut name, &mut sig, std::ptr::null_mut()) })?;
+        Ok(unsafe { (self.take_string(name), self.take_string(sig)) })
+    }
+
+    /// Function 65: a local reference.
+    pub fn method_class(&self, method: jmethodID) -> Result<jclass> {
+        let mut c: jclass = std::ptr::null_mut();
+        let f = func!(self, 65, fn(jmethodID, *mut jclass));
+        check(unsafe { f(self.0, method, &mut c) })?;
+        Ok(c)
+    }
+
+    /// Function 91: whether this is a version of a method that a
+    /// redefinition replaced (threads that were in it go on running it).
+    pub fn is_method_obsolete(&self, method: jmethodID) -> Result<bool> {
+        let mut b: c_uchar = 0;
+        let f = func!(self, 91, fn(jmethodID, *mut c_uchar));
+        check(unsafe { f(self.0, method, &mut b) })?;
+        Ok(b != 0)
+    }
+
+    /// Function 100: the threads (local references) with the methods on
+    /// their stacks, all at one moment. Whole stacks, however deep.
+    pub fn all_stacks(&self) -> Result<Vec<(jobject, Vec<jmethodID>)>> {
+        let f = func!(self, 100, fn(jint, *mut *mut StackInfo, *mut jint));
+        let mut max: jint = 1024;
+        loop {
+            let mut p: *mut StackInfo = std::ptr::null_mut();
+            let mut n: jint = 0;
+            check(unsafe { f(self.0, max, &mut p, &mut n) })?;
+            // Safety: `n` entries, whose frames are in the same allocation.
+            let threads: Vec<_> = unsafe { std::slice::from_raw_parts(p, n as usize) }
+                .iter()
+                .map(|t| {
+                    let frames = if t.frame_count <= 0 {
+                        &[][..]
+                    } else {
+                        unsafe { std::slice::from_raw_parts(t.frames, t.frame_count as usize) }
+                    };
+                    (t.thread, frames.iter().map(|f| f.method).collect())
+                })
+                .collect();
+            self.deallocate(p.cast());
+            let cut = threads
+                .iter()
+                .any(|(_, f): &(jobject, Vec<jmethodID>)| f.len() >= max as usize);
+            if !cut || max >= 1 << 24 {
+                return Ok(threads);
+            }
+            max *= 4;
+        }
     }
 
     /// Function 57: a local reference to the class's loader, null for the

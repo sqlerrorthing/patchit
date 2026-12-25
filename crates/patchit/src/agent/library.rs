@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use jni::Env;
 use jni::sys::jint;
 
-use super::{AGENT, Agent, AgentBuilder, LoadMode, c_options, start, start_with, with_env};
+use super::{Agent, AgentBuilder, LoadMode, c_options, running, start, start_with, with_env};
 use crate::error::Error;
 use crate::error::Result;
 
@@ -81,8 +81,8 @@ where
 {
     let (agent, started) = {
         let _g = START.lock().unwrap_or_else(|e| e.into_inner());
-        match AGENT.get() {
-            Some(a) => (a, false),
+        match running() {
+            Some(a) => (a.usable()?, false),
             None => {
                 let vm = env.get_java_vm()?;
                 (
@@ -92,10 +92,10 @@ where
             }
         }
     };
-    finish(agent, env, started)
+    finish(&agent, env, started)
 }
 
-fn finish(agent: &'static Agent, env: &mut Env<'_>, started: bool) -> Result<Init> {
+fn finish(agent: &Agent, env: &mut Env<'_>, started: bool) -> Result<Init> {
     let retransformed = agent.retransform_loaded(env)?;
     tracing::debug!("retransformed {retransformed} loaded class(es)");
     Ok(Init {
@@ -124,7 +124,7 @@ impl AgentBuilder {
     /// the JVM runs: on Windows never inside `DllMain`; start a thread
     /// there and install from it.
     pub fn install(self, vm: &jni::JavaVM) -> Result<Init> {
-        vm.attach_current_thread(|env| self.install_env(env))
+        vm.attach_current_thread_for_scope(|env| self.install_env(env))
     }
 
     /// [`install`](Self::install) with a raw `JavaVM*`, e.g. from a host
@@ -147,7 +147,7 @@ impl AgentBuilder {
     pub fn install_env(mut self, env: &mut Env<'_>) -> Result<Init> {
         let agent = {
             let _g = START.lock().unwrap_or_else(|e| e.into_inner());
-            if AGENT.get().is_some() {
+            if running().is_some() {
                 return Err(Error::msg("patchit is already running in this process"));
             }
             let vm = env.get_java_vm()?;
@@ -155,7 +155,7 @@ impl AgentBuilder {
             // Safety: the JVM of a live `Env`.
             unsafe { start_with(vm.get_raw(), self)? }
         };
-        finish(agent, env, true)
+        finish(&agent, env, true)
     }
 }
 
@@ -180,7 +180,7 @@ pub unsafe fn init_vm(
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<Init> {
         // Safety: the host passed a live JVM.
         let jvm = unsafe { jni::JavaVM::from_raw(vm) };
-        jvm.attach_current_thread(|env| init_with(env, options, context, setup))
+        jvm.attach_current_thread_for_scope(|env| init_with(env, options, context, setup))
     }));
     match r {
         Ok(Ok(_)) => 0,
@@ -245,10 +245,13 @@ pub unsafe fn init_env(
 /// jint patchit_init(JavaVM *vm, const char *options, void *context);
 /// /* With the JNIEnv of the calling thread (e.g. inside a native method). */
 /// jint patchit_init_env(JNIEnv *env, const char *options, void *context);
+/// /* Removes the patches; after 0 the library can be unloaded. */
+/// jint patchit_unhook(jint timeout_ms);
 /// ```
 ///
-/// Both return `0` on success, non-zero on failure (the error is
-/// logged). `options` (may be null) is read like an agent's options
+/// `patchit_unhook` is [`unhook_timeout`](super::unhook_timeout) (negative:
+/// the default time). All return `0` on success, non-zero on failure (the
+/// error is logged). `options` (may be null) is read like an agent's options
 /// ([`AgentBuilder::option`]); `context` (may be null) is passed to the
 /// setup as [`AgentBuilder::context`]. Calling again once the agent runs
 /// retransforms the targets without running the setup again.
@@ -305,6 +308,17 @@ macro_rules! library {
             context: *mut ::core::ffi::c_void,
         ) -> $crate::jni::sys::jint {
             unsafe { $crate::agent::__library::init_env(env, options, context, $setup) }
+        }
+
+        /// Removes the patches, waiting up to `timeout_ms` for running
+        /// code (negative: the default). After 0 the library can be
+        /// unloaded, otherwise it must stay.
+        #[unsafe(no_mangle)]
+        #[allow(unsafe_code)]
+        pub extern "system" fn patchit_unhook(
+            timeout_ms: $crate::jni::sys::jint,
+        ) -> $crate::jni::sys::jint {
+            $crate::agent::__library::unhook_c(timeout_ms)
         }
     };
 }

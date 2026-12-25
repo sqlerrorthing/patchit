@@ -9,14 +9,15 @@ pub const UNPATCHED: &str = "hp=-85 armor=1 alive=false title=<game> max=100 pri
 pub const PATCHED: &str = "hp=15 armor=3 alive=true title=<GAME>#2/100 max=300 price=20 late=42";
 
 pub fn java_home() -> Option<PathBuf> {
+    let javac = format!("javac{}", std::env::consts::EXE_SUFFIX);
     if let Some(h) = std::env::var_os("JAVA_HOME").map(PathBuf::from) {
-        if h.join("bin/javac").exists() {
+        if h.join("bin").join(&javac).exists() {
             return Some(h);
         }
     }
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        let javac = dir.join("javac");
+        let javac = dir.join(&javac);
         if javac.exists() {
             let real = std::fs::canonicalize(javac).ok()?;
             return real.parent()?.parent().map(Path::to_path_buf);

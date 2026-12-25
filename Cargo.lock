@@ -281,6 +281,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "patchit-unhook-tests"
+version = "0.3.0"
+dependencies = [
+ "jni",
+ "libloading",
+ "patchit",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

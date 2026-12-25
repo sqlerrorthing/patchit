@@ -28,7 +28,7 @@
 
 use std::any::TypeId;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use jni::Env;
 use jni::JValue;
@@ -476,7 +476,7 @@ fn check_type<T: crate::JavaType>(spec: &UniqueSpec) -> Result<()> {
 // may not call JNI, and dropping a value deletes a global reference).
 
 use crate::agent::sys::{Capabilities, EventCallbacks, JVMTI_EVENT_OBJECT_FREE, Jvmti, jvmtiEnv};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 const SHARDS: usize = 16;
 
@@ -504,17 +504,109 @@ struct Tags {
 static FREED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn object_free(_: *mut jvmtiEnv, tag: jni::sys::jlong) {
+    let _running = crate::agent::callback();
     if let Ok(mut f) = FREED.lock() {
         f.push(tag);
     }
 }
 
-/// `None` when the JVM offers no JVMTI tagging: the identity-hash table is
-/// used then.
-static TAGS: OnceLock<Option<Tags>> = OnceLock::new();
+enum TagState {
+    /// Not needed so far.
+    Unknown,
+    /// The JVM offers no JVMTI tagging: the identity-hash table is used.
+    Unsupported,
+    On(Arc<Tags>),
+}
 
-fn tags(env: &Env<'_>) -> Option<&'static Tags> {
-    TAGS.get_or_init(|| Tags::new(env)).as_ref()
+static TAGS: RwLock<TagState> = RwLock::new(TagState::Unknown);
+
+/// Set by `unhook`: the JVM must get no more callbacks into this library.
+static DETACHED: AtomicBool = AtomicBool::new(false);
+
+fn tags(env: &Env<'_>) -> Option<Arc<Tags>> {
+    match &*TAGS.read().unwrap() {
+        TagState::On(t) => return Some(t.clone()),
+        TagState::Unsupported => return None,
+        TagState::Unknown => {}
+    }
+    let mut state = TAGS.write().unwrap();
+    if let TagState::Unknown = *state {
+        if DETACHED.load(Ordering::SeqCst) {
+            return None;
+        }
+        *state = match Tags::new(env) {
+            Some(t) => TagState::On(Arc::new(t)),
+            None => TagState::Unsupported,
+        };
+    }
+    match &*state {
+        TagState::On(t) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_attached(attached: bool) {
+    DETACHED.store(!attached, Ordering::SeqCst);
+}
+
+/// Forgets every value and stops the `ObjectFree` events, for `unhook`.
+pub(crate) fn detach() {
+    let old = {
+        let mut state = TAGS.write().unwrap();
+        // Under the lock: `tags` makes no new environment from here on.
+        set_attached(false);
+        std::mem::replace(&mut *state, TagState::Unknown)
+    };
+    if let TagState::On(t) = &old {
+        // Not disposed of, see `Agent::remove`.
+        let _ = t.jvmti.set_event_mode(false, JVMTI_EVENT_OBJECT_FREE);
+        let _ = t.jvmti.set_event_callbacks(&EventCallbacks::none());
+    }
+    // Outside the locks: dropping values deletes global references.
+    drop(old);
+    let fields = FIELDS.lock().unwrap().take();
+    let side = SIDE.lock().unwrap().take();
+    let ignored = std::mem::take(&mut *IGNORED.lock().unwrap());
+    drop((fields, side, ignored));
+    FREED.lock().unwrap().clear();
+}
+
+/// Real fields that are not ours: (class, name, descriptor).
+type Ignored = (Weak<JClass<'static>>, String, String);
+
+static IGNORED: Mutex<Vec<Ignored>> = Mutex::new(Vec::new());
+
+/// Keeps the unique field `name` of `class` in the side table, though the
+/// class has a field with this name (from an agent that was unhooked).
+pub(crate) fn ignore_field(
+    env: &mut Env<'_>,
+    class: &JClass<'_>,
+    name: &str,
+    desc: &str,
+) -> Result<()> {
+    let mut all = IGNORED.lock().unwrap();
+    for (c, n, d) in all.iter() {
+        if n == name && d == desc && env.is_same_object(c, class)? {
+            return Ok(());
+        }
+    }
+    let class = env.new_weak_ref(class)?;
+    all.push((class, name.to_owned(), desc.to_owned()));
+    Ok(())
+}
+
+fn is_ignored(env: &mut Env<'_>, class: &JClass<'_>, spec: &UniqueSpec) -> Result<bool> {
+    let all = IGNORED.lock().unwrap();
+    for (c, n, d) in all.iter() {
+        if n == spec.name && d == spec.desc {
+            let c = env.new_local_ref(c)?;
+            // Also for a subclass, which inherits the field.
+            if !c.is_null() && env.is_assignable_from(class, &c)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Tags {
@@ -657,6 +749,9 @@ fn tag_err(e: crate::agent::sys::JvmtiError) -> Error {
 }
 
 fn field_id(env: &mut Env<'_>, class: &JClass<'_>, spec: &UniqueSpec) -> Result<Option<FieldId>> {
+    if is_ignored(env, class, spec)? {
+        return Ok(None);
+    }
     let sig = jni::signature::RuntimeFieldSignature::from_str(spec.desc)?;
     let name = JNIString::from(spec.name);
     let id = if spec.is_static {

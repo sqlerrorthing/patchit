@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::fmt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use jni::Env;
 use jni::errors::{Error, Result};
@@ -136,7 +136,36 @@ pub fn enter(callers: &'static Callers, class: jclass) -> Entered {
         callers,
         home: None,
     };
-    Entered(RUNNING.replace(Some(running)))
+    let previous = RUNNING.with(|r| {
+        // `SeqCst`: seen before anything the handler does.
+        active_for(r).fetch_add(1, Ordering::SeqCst);
+        r.replace(Some(running))
+    });
+    Entered(previous)
+}
+
+/// Number of running handlers, spread so that threads seldom share a cache
+/// line.
+#[repr(align(128))]
+struct Active(AtomicUsize);
+
+static ACTIVE: [Active; 32] = [const { Active(AtomicUsize::new(0)) }; 32];
+
+/// The counter of this thread, picked by the address of its variable.
+#[inline]
+fn active_for(r: &Cell<Option<Running>>) -> &'static AtomicUsize {
+    let at = std::ptr::from_ref(r) as usize;
+    &ACTIVE[(at >> 12 ^ at >> 17) % ACTIVE.len()].0
+}
+
+/// Whether a handler of this library runs on any thread.
+pub(crate) fn any_active() -> bool {
+    ACTIVE.iter().any(|a| a.0.load(Ordering::SeqCst) != 0)
+}
+
+/// Whether the caller is inside a handler.
+pub(crate) fn in_handler() -> bool {
+    RUNNING.get().is_some()
 }
 
 /// See [`enter`].
@@ -151,7 +180,10 @@ impl fmt::Debug for Entered {
 
 impl Drop for Entered {
     fn drop(&mut self) {
-        RUNNING.set(self.0);
+        RUNNING.with(|r| {
+            r.set(self.0);
+            active_for(r).fetch_sub(1, Ordering::SeqCst);
+        });
     }
 }
 
