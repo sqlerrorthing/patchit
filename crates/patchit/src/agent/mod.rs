@@ -505,11 +505,20 @@ impl Agent {
         let (out, class) = {
             let h = JvmHierarchy::new(env, loader);
             h.add(bytes);
+            // A mod loader gives the JVM what the original Mixin made of the
+            // class in the jar, which is still there as a resource. Not for
+            // the JDK's classes: nobody does that to them, and reading a
+            // resource may need the very class being loaded.
+            let original = match loader.is_null() {
+                true => None,
+                false => h.read(name),
+            };
             let tenv = if define {
                 TransformEnv::define(&h)
             } else {
                 TransformEnv::retransform(&h).with_bridge_suffix(&suffix)
-            };
+            }
+            .with_original(original.as_deref());
             let r = self.mixins.transformer().transform_isolated(bytes, &tenv)?;
             for f in &r.failed {
                 self.failed(name, Some(&f.patch), &f.error);

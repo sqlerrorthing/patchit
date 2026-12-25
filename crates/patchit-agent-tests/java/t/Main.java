@@ -9,7 +9,7 @@ public class Main {
         "MultiA", "MultiB", "NotSub", "Shared", "CtorHead", "CtorBody", "CovariantReturn",
         "CovariantCount", "BridgeOnly", "Generated", "Arrays_",
         "Vars", "Args", "Locals", "LocalWrong", "Debug", "Creates", "CtorCall",
-        "Dynamic", "Old", "OldInterface_", "Wraps", "Names", "Early", "Loose", "Overloads", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Report",
+        "Dynamic", "Old", "OldInterface_", "Wraps", "Names", "Early", "Loose", "Overloads", "Mutable", "Elements", "Statics", "StaticsNoInit", "Loaders", "Mixed", "Report",
     };
 
     public static void main(String[] args) throws Exception {
@@ -477,4 +477,48 @@ class NeverLoaded { }
 class Report {
     static String report() { return ""; }
     static String run() { return report(); }
+}
+
+/**
+ * A class another tool changed before the JVM defined it, as mod loaders do
+ * with the original Mixin: the loader's resource is still the original. Here
+ * a "redirect" took the place of {@code price}, and one {@code price} was
+ * inserted before.
+ */
+class Mixed {
+    static final String GAME = "t.MixedGame";
+
+    static String run() throws Exception {
+        var loader = new ClassLoader(Mixed.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.equals(GAME)) return super.loadClass(name, resolve);
+                Class<?> c = findLoadedClass(name);
+                if (c != null) return c;
+                // The changed class is compiled as t.MixedGamf.
+                try (var in = getResourceAsStream("t/MixedGamf.class")) {
+                    byte[] b = in.readAllBytes();
+                    String s = new String(b, "ISO-8859-1").replace("MixedGamf", "MixedGame");
+                    b = s.getBytes("ISO-8859-1");
+                    return defineClass(name, b, 0, b.length);
+                } catch (java.io.IOException e) {
+                    throw new ClassNotFoundException(name, e);
+                }
+            }
+        };
+        var m = loader.loadClass(GAME).getDeclaredMethod("total", int.class);
+        m.setAccessible(true);
+        return "" + m.invoke(null, 3);
+    }
+}
+
+class MixedGame {
+    static int price(int x) { return x * 2; }
+    static int total(int x) { return price(x) * 1000 + price(x + 1); }
+}
+
+class MixedGamf {
+    static int price(int x) { return x * 2; }
+    static int redirect$price(int x) { return price(x) + 1; }
+    static int total(int x) { price(50); return redirect$price(x) * 1000 + price(x + 1); }
 }

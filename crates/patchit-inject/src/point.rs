@@ -376,7 +376,7 @@ fn shift(code: &Code<'_>, i: usize, shift: Shift) -> Result<usize> {
     out.ok_or_else(|| ErrorKind::ShiftOutOfRange.into())
 }
 
-fn is_return(insn: &Insn<'_>) -> bool {
+pub(crate) fn is_return(insn: &Insn<'_>) -> bool {
     matches!(
         insn,
         Insn::Simple(

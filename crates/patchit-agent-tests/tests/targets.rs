@@ -43,6 +43,8 @@ const EXPECTED: &[&str] = &[
     "Statics = 15,20,2004",
     "StaticsNoInit = 2,4",
     "Loaders = 1020:true:11:35:12 2040:true:21:35:24",
+    // (price(3) + 1) * 10 * 1000 + price(4) + 1
+    "Mixed = 70009",
     "Report = 10 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 
