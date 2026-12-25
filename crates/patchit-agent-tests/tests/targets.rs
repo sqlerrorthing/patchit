@@ -103,10 +103,13 @@ fn check(stdout: &str, stderr: &str) {
     }
     let refused: std::collections::BTreeSet<&str> = stderr
         .lines()
-        .filter(|l| l.contains("[patchit] error"))
+        .filter(|l| l.contains("ERROR patchit::agent"))
         .collect();
     assert_eq!(refused.len(), REFUSED.len(), "{stderr}");
-    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning: ")).collect();
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("WARN patchit::agent"))
+        .collect();
     assert!(
         warnings.len() == 1 && warnings[0].contains("t/Mispelled was never loaded"),
         "{warnings:?}"
@@ -123,8 +126,9 @@ fn on_load() {
     let out = command(&home, "java")
         .arg("-Xverify:all")
         .arg(format!(
-            "-agentpath:{}",
-            lib_named("patchit_agent_tests").display()
+            "-agentpath:{}=dump={}",
+            lib_named("patchit_agent_tests").display(),
+            classes.join("dump").display()
         ))
         .arg("-cp")
         .arg(&classes)
@@ -135,6 +139,12 @@ fn on_load() {
         &String::from_utf8_lossy(&out.stdout),
         &String::from_utf8_lossy(&out.stderr),
     );
+    // A class whose only mixin failed is dumped too, without a result.
+    let dump = classes.join("dump");
+    assert!(dump.join("input/t/NotSub.class").exists());
+    assert!(!dump.join("patched/t/NotSub.class").exists());
+    // `Shared` has mixins that failed and mixins that did not.
+    assert!(dump.join("patched/t/Shared.class").exists());
 }
 
 #[test]

@@ -47,6 +47,29 @@ pub fn compile(home: &Path, test: &str) -> PathBuf {
     out
 }
 
+/// The bytes of a class (internal name) under `root`.
+pub fn class_file(root: &Path, class: &str) -> Vec<u8> {
+    let path = root.join(format!("{class}.class"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// `javap -p -c` of a class under `root`.
+pub fn javap(home: &Path, root: &Path, class: &str) -> String {
+    let out = command(home, "javap")
+        .args(["-p", "-c", "-cp"])
+        .arg(root)
+        .arg(class)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
 /// The agent library cargo built for this test. Where it lands depends
 /// on cargo's layout (`target/<profile>/deps/`, or
 /// `target/<profile>/build/<pkg>/<hash>/out/` in newer versions), so search

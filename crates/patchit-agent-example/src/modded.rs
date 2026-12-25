@@ -5,16 +5,17 @@
 //! ```text
 //! dlopen("libpatchit_agent_example.so")   -> on_load(): modules register
 //! mod_start(vm)                            -> AgentBuilder::install_raw(vm)
+//! mod_dump("dir")                          -> every patched class, as files
 //! ```
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::Mutex;
 
 use patchit::Result;
 use patchit::agent::{AgentBuilder, Init};
 use patchit::jni::sys::{JavaVM, jint};
 
-use crate::{GameMixin, LateMixin, shop_transform};
+use crate::{GameMixin, LateMixin, init_logs, shop_transform};
 
 /// The mod's modules. Each registers what it patches.
 pub mod modules {
@@ -60,7 +61,7 @@ static PATCHES: Mutex<Option<std::result::Result<AgentBuilder, String>>> = Mutex
 #[ctor::ctor(unsafe)]
 fn on_load() {
     let mut patches = AgentBuilder::new();
-    patches.set_options("verbose");
+    patches.keep_class_dumps();
     let r = modules::register_all(&mut patches).map(|()| patches);
     *PATCHES.lock().unwrap() = Some(r.map_err(|e| e.to_string()));
 }
@@ -71,6 +72,7 @@ fn on_load() {
 ///
 /// `vm` is a live JVM.
 pub unsafe fn start(vm: *mut JavaVM) -> Result<Init> {
+    init_logs(true);
     let patches = PATCHES
         .lock()
         .unwrap()
@@ -93,8 +95,28 @@ pub unsafe extern "system" fn mod_start(vm: *mut JavaVM, _reserved: *mut c_void)
     match unsafe { start(vm) } {
         Ok(_) => 0,
         Err(e) => {
-            eprintln!("[mod] cannot start: {e}");
+            tracing::error!("cannot start: {e}");
             1
         }
     }
+}
+
+/// `jint mod_dump(const char *dir)`: writes every class patched so far
+/// under `dir`. Returns how many, -1 on failure.
+///
+/// # Safety
+///
+/// `dir` is a NUL terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn mod_dump(dir: *const c_char) -> jint {
+    // Safety: see above.
+    let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy();
+    let classes = patchit::agent::class_dumps();
+    for c in &classes {
+        if let Err(e) = c.write_to(&*dir) {
+            tracing::error!("cannot dump {}: {e}", c.name);
+            return -1;
+        }
+    }
+    classes.len() as jint
 }

@@ -16,6 +16,8 @@ patchit-classfile = { version = "0.3.0", path = "crates/patchit-classfile" }
 patchit-inject = { version = "0.3.0", path = "crates/patchit-inject" }
 patchit-macros = { version = "0.3.0", path = "crates/patchit-macros" }
 patchit-mappings = { version = "0.3.0", path = "crates/patchit-mappings" }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

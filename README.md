@@ -538,8 +538,8 @@ patchit::agent!();                      // every #[mixin] of the library
 ```
 
 ```text
-java -agentpath:/path/libmymod.so=verbose -jar game.jar        # at startup
-jcmd <pid> JVMTI.agent_load /path/libmymod.so verbose          # into a running JVM
+java -agentpath:/path/libmymod.so=dump=classes -jar game.jar        # at startup
+jcmd <pid> JVMTI.agent_load /path/libmymod.so '"dump=/tmp/classes"' # into a running JVM
 ```
 
 `#[mixin_impl]` registers each mixin, so `Mixins::add_all()` (what
@@ -547,6 +547,8 @@ jcmd <pid> JVMTI.agent_load /path/libmymod.so verbose          # into a running 
 name. A setup function gets an `AgentBuilder`: the agent's options
 (`option("key")`, `flag("verbose")`), `add::<M>()`, `add_all()`, and
 `transform("a/B", |bytes, env| ..)` for hand-written `ClassEditor` patches.
+
+(`jcmd` cuts an option at `=` unless it is in double quotes of its own.)
 
 What the agent does:
 
@@ -563,9 +565,9 @@ What the agent does:
 * the class file in the loader's jar is compared with what the JVM is given,
   so injections survive the original Mixin and its `CallbackInfo`,
   `@Redirect`s and `@WrapOperation`s (see "On top of the original Mixin");
-* a mixin that fails to apply to a class is left out as a whole, with a
-  `[patchit] error:` line on stderr; `patchit::agent::failures()` returns
-  the list with the reasons. Options: `verbose` (log every class), `quiet`;
+* a mixin that fails to apply to a class is left out as a whole, and
+  the error is logged; `patchit::agent::failures()` returns the list with
+  the reasons;
 * when the JVM exits, it warns about targets that were never loaded and
   that no known loader can find (a misspelled name, missing mappings);
   `patchit::agent::unloaded_targets()` lists the ones not loaded so far.
@@ -574,6 +576,44 @@ A class patched on load and retransformed later (another agent, a second
 attach) is transformed as on load, so its natives stay bound.
 `crates/patchit-agent-example/tests/agent.rs` runs both ways in a real JVM
 (`-Xverify:all -Xcheck:jni`), attaching twice with `jcmd`.
+
+### Logs
+
+patchit writes to [`tracing`](https://docs.rs/tracing), never to stderr:
+`ERROR` for a patch that is not applied, `WARN`, `INFO` for the summary at
+startup, `DEBUG` for every patched class, `TRACE` for every injection. The
+targets start with `patchit::agent`. Without a subscriber nothing is shown,
+errors included, and a `cdylib` has its own copy of `tracing`, so install one
+first thing in the setup function:
+
+```rust
+fn setup(agent: &mut AgentBuilder) -> patchit::Result<()> {
+    let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).try_init();
+    agent.add_all()?;
+    Ok(())
+}
+patchit::agent!(setup = setup);
+```
+
+### Dumping the patched classes
+
+For every target class it processes, the agent can hand out a `ClassDump`:
+the class file it got from the JVM (`input`), the one in the jar
+(`original`), the result (`patched`), the bridge and runtime classes it needs
+(`generated`, `runtime`), and what was injected, bound or failed.
+
+```rust
+agent.dump_to("classes");               // as files; or the option dump=<dir>
+agent.on_class_dump(|c| { .. });        // your callback, as classes load
+agent.keep_class_dumps();               // keep them in memory, and at any time:
+for c in patchit::agent::class_dumps() {
+    c.write_to("classes")?;             // or send c.patched anywhere
+}
+```
+
+The files go to `patched/`, `input/` and `original/`, each a tree of packages;
+`patched/` also has the generated and runtime classes, so it can be given to
+`javap` or a decompiler as is. The directory is not cleaned first.
 
 ### Library mode: a mod that gets the JVM
 

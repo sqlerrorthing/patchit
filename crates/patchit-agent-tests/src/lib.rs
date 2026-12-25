@@ -1330,4 +1330,14 @@ impl ReportMixin {
     }
 }
 
-patchit::agent!();
+fn setup(agent: &mut patchit::agent::AgentBuilder) -> Result<()> {
+    // The tests read stderr. No subscriber was installed before.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    agent.add_all()?;
+    Ok(())
+}
+
+patchit::agent!(setup = setup);

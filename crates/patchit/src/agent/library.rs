@@ -9,9 +9,7 @@ use std::sync::Mutex;
 use jni::Env;
 use jni::sys::jint;
 
-use super::{
-    AGENT, Agent, AgentBuilder, LoadMode, LogLevel, c_options, error, start, start_with, with_env,
-};
+use super::{AGENT, Agent, AgentBuilder, LoadMode, c_options, start, start_with, with_env};
 use crate::error::Error;
 use crate::error::Result;
 
@@ -99,9 +97,7 @@ where
 
 fn finish(agent: &'static Agent, env: &mut Env<'_>, started: bool) -> Result<Init> {
     let retransformed = agent.retransform_loaded(env)?;
-    if agent.log >= LogLevel::Verbose {
-        eprintln!("[patchit] retransformed {retransformed} loaded class(es)");
-    }
+    tracing::debug!("retransformed {retransformed} loaded class(es)");
     Ok(Init {
         started,
         retransformed,
@@ -176,7 +172,7 @@ pub unsafe fn init_vm(
     setup: fn(&mut AgentBuilder) -> Result<()>,
 ) -> jint {
     if vm.is_null() {
-        error("patchit_init: the JavaVM is null");
+        tracing::error!("patchit_init: the JavaVM is null");
         return -1;
     }
     // Safety: see above.
@@ -189,11 +185,11 @@ pub unsafe fn init_vm(
     match r {
         Ok(Ok(_)) => 0,
         Ok(Err(e)) => {
-            error(format!("cannot initialize: {e}"));
+            tracing::error!("cannot initialize: {e}");
             1
         }
         Err(_) => {
-            error("cannot initialize: panicked");
+            tracing::error!("cannot initialize: panicked");
             1
         }
     }
@@ -213,13 +209,13 @@ pub unsafe fn init_env(
     setup: fn(&mut AgentBuilder) -> Result<()>,
 ) -> jint {
     if env.is_null() {
-        error("patchit_init_env: the JNIEnv is null");
+        tracing::error!("patchit_init_env: the JNIEnv is null");
         return -1;
     }
     // Safety: see above.
     let options = unsafe { c_options(options) };
     // Safety: the host's JNIEnv of this thread. `with_env` catches panics
-    // and prints errors.
+    // and logs errors.
     let r = unsafe {
         with_env(env, "cannot initialize", |env| {
             init_with(env, options, context, setup)
@@ -251,8 +247,8 @@ pub unsafe fn init_env(
 /// jint patchit_init_env(JNIEnv *env, const char *options, void *context);
 /// ```
 ///
-/// Both return `0` on success, non-zero on failure (the error is printed
-/// to stderr). `options` (may be null) is read like an agent's options
+/// Both return `0` on success, non-zero on failure (the error is
+/// logged). `options` (may be null) is read like an agent's options
 /// ([`AgentBuilder::option`]); `context` (may be null) is passed to the
 /// setup as [`AgentBuilder::context`]. Calling again once the agent runs
 /// retransforms the targets without running the setup again.

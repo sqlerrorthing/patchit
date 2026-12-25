@@ -7,6 +7,9 @@
 //! # at startup
 //! java -agentpath:target/debug/libpatchit_agent_example.so=verbose -cp /tmp/demo demo.Main
 //!
+//! # also write the class files, before and after
+//! java -agentpath:target/debug/libpatchit_agent_example.so=dump=/tmp/classes -cp /tmp/demo demo.Main
+//!
 //! # into a running JVM
 //! java -cp /tmp/demo demo.Main wait          # prints "READY <pid>"
 //! jcmd <pid> JVMTI.agent_load $PWD/target/debug/libpatchit_agent_example.so verbose
@@ -28,7 +31,8 @@
 //! * [`modded`]: the library as a mod. Its modules register their mixins
 //!   when the library loads, into an [`AgentBuilder::new`]; the host later
 //!   calls `mod_start(JavaVM*)`, which hands the JVM to
-//!   [`AgentBuilder::install_raw`].
+//!   [`AgentBuilder::install_raw`]. `mod_dump(dir)` writes out every class
+//!   patched so far.
 //!
 //! ```text
 //! java -cp /tmp/demo demo.Main host $PWD/target/debug/libpatchit_agent_example.so
@@ -146,11 +150,28 @@ fn setup(agent: &mut AgentBuilder) -> Result<()> {
 }
 
 fn patches(agent: &mut AgentBuilder, editor: bool) -> Result<()> {
+    init_logs(agent.flag("verbose"));
     agent.add_all()?;
     if editor && !agent.flag("no-editor") {
         shop_transform(agent);
     }
     Ok(())
+}
+
+/// Shows what patchit logs. This library has its own copy of `tracing`, so
+/// it installs its own subscriber; without one nothing is shown.
+fn init_logs(verbose: bool) {
+    let level = if verbose {
+        tracing::Level::DEBUG
+    } else {
+        tracing::Level::INFO
+    };
+    // An error means that a subscriber is already there.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(level)
+        .try_init();
 }
 
 /// Hand-written transform: `Shop.price()` returns twice as much.
