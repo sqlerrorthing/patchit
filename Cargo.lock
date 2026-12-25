@@ -191,7 +191,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "patchit"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "inventory",
  "jni",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-agent-example"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "ctor",
  "jni",
@@ -213,14 +213,14 @@ dependencies = [
 
 [[package]]
 name = "patchit-agent-tests"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit",
 ]
 
 [[package]]
 name = "patchit-bindgen"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-classfile",
  "patchit-mappings",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-classfile"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "bitflags",
  "thiserror",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-inject"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-classfile",
  "thiserror",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-macros"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-mappings",
  "proc-macro2",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-mapped-example"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "jni",
  "patchit",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-mappings"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "thiserror",
 ]
