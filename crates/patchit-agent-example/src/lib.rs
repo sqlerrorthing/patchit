@@ -7,6 +7,9 @@
 //! # at startup
 //! java -agentpath:target/debug/libpatchit_agent_example.so=verbose -cp /tmp/demo demo.Main
 //!
+//! # also write the class files, before and after
+//! java -agentpath:target/debug/libpatchit_agent_example.so=dump=/tmp/classes -cp /tmp/demo demo.Main
+//!
 //! # into a running JVM
 //! java -cp /tmp/demo demo.Main wait          # prints "READY <pid>"
 //! jcmd <pid> JVMTI.agent_load $PWD/target/debug/libpatchit_agent_example.so verbose
@@ -28,7 +31,8 @@
 //! * [`modded`]: the library as a mod. Its modules register their mixins
 //!   when the library loads, into an [`AgentBuilder::new`]; the host later
 //!   calls `mod_start(JavaVM*)`, which hands the JVM to
-//!   [`AgentBuilder::install_raw`].
+//!   [`AgentBuilder::install_raw`]. `mod_dump(dir)` writes out every class
+//!   patched so far.
 //!
 //! ```text
 //! java -cp /tmp/demo demo.Main host $PWD/target/debug/libpatchit_agent_example.so
@@ -36,8 +40,10 @@
 
 pub mod modded;
 
+use std::path::{Path, PathBuf};
+
 use patchit::Result;
-use patchit::agent::AgentBuilder;
+use patchit::agent::{AgentBuilder, ClassDump};
 use patchit::inject::{At, ClassEditor};
 use patchit::jni::errors::ThrowRuntimeExAndDefault;
 use patchit::jni::{EnvUnowned, jni_sig, jni_str};
@@ -146,11 +152,56 @@ fn setup(agent: &mut AgentBuilder) -> Result<()> {
 }
 
 fn patches(agent: &mut AgentBuilder, editor: bool) -> Result<()> {
+    init_logs(agent.flag("verbose"));
+    if let Some(dir) = agent.option("dump").map(PathBuf::from) {
+        agent.on_class_dump(move |c| {
+            if let Err(e) = write_classes(c, &dir) {
+                tracing::error!("cannot dump {}: {e}", c.name);
+            }
+        });
+    }
     agent.add_all()?;
     if editor && !agent.flag("no-editor") {
         shop_transform(agent);
     }
     Ok(())
+}
+
+/// What this library does with the classes patchit hands over: `.class`
+/// files under `input/`, `original/` and `patched/` of `dir`. `patched/` also
+/// gets the classes made for the patched one, so `javap` finds them.
+fn write_classes(c: &ClassDump, dir: &Path) -> std::io::Result<()> {
+    let extra = c.generated.iter().chain(&c.runtime);
+    let files = [
+        ("input", &c.name, Some(&c.input)),
+        ("original", &c.name, c.original.as_ref()),
+        ("patched", &c.name, c.patched.as_ref()),
+    ]
+    .into_iter()
+    .chain(extra.map(|g| ("patched", &g.name, Some(&g.bytes))));
+    for (kind, name, bytes) in files {
+        let Some(bytes) = bytes else { continue };
+        let path = dir.join(kind).join(format!("{name}.class"));
+        std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+/// Shows what patchit logs. This library has its own copy of `tracing`, so
+/// it installs its own subscriber; without one nothing is shown.
+fn init_logs(verbose: bool) {
+    let level = if verbose {
+        tracing::Level::DEBUG
+    } else {
+        tracing::Level::INFO
+    };
+    // An error means that a subscriber is already there.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(level)
+        .try_init();
 }
 
 /// Hand-written transform: `Shop.price()` returns twice as much.

@@ -15,6 +15,7 @@ doctest = false
 
 [dependencies]
 patchit.workspace = true
+tracing-subscriber.workspace = true
 
 [lints.rust]
 missing_debug_implementations = "warn"
