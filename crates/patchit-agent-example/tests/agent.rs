@@ -68,23 +68,6 @@ fn agentpath() {
     assert!(!patched.join("demo/Main.class").exists());
 }
 
-/// The agent refuses to start, and says why.
-#[test]
-fn dump_without_a_directory() {
-    let Some(home) = java_home() else {
-        eprintln!("skipping: no JDK found (set JAVA_HOME)");
-        return;
-    };
-    let out = command(&home, "java")
-        .arg(format!("-agentpath:{}=dump", agent_lib().display()))
-        .arg("-version")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("dump needs a directory"), "{stderr}");
-}
-
 struct App {
     child: Child,
     stdout: BufReader<ChildStdout>,

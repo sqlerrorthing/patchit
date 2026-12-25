@@ -15,7 +15,7 @@ use patchit::Result;
 use patchit::agent::{AgentBuilder, Init};
 use patchit::jni::sys::{JavaVM, jint};
 
-use crate::{GameMixin, LateMixin, init_logs, shop_transform};
+use crate::{GameMixin, LateMixin, init_logs, shop_transform, write_classes};
 
 /// The mod's modules. Each registers what it patches.
 pub mod modules {
@@ -113,7 +113,7 @@ pub unsafe extern "system" fn mod_dump(dir: *const c_char) -> jint {
     let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy();
     let classes = patchit::agent::class_dumps();
     for c in &classes {
-        if let Err(e) = c.write_to(&*dir) {
+        if let Err(e) = write_classes(c, dir.as_ref().as_ref()) {
             tracing::error!("cannot dump {}: {e}", c.name);
             return -1;
         }

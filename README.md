@@ -538,8 +538,8 @@ patchit::agent!();                      // every #[mixin] of the library
 ```
 
 ```text
-java -agentpath:/path/libmymod.so=dump=classes -jar game.jar        # at startup
-jcmd <pid> JVMTI.agent_load /path/libmymod.so '"dump=/tmp/classes"' # into a running JVM
+java -agentpath:/path/libmymod.so=verbose -jar game.jar        # at startup
+jcmd <pid> JVMTI.agent_load /path/libmymod.so verbose          # into a running JVM
 ```
 
 `#[mixin_impl]` registers each mixin, so `Mixins::add_all()` (what
@@ -603,17 +603,15 @@ the class file it got from the JVM (`input`), the one in the jar
 (`generated`, `runtime`), and what was injected, bound or failed.
 
 ```rust
-agent.dump_to("classes");               // as files; or the option dump=<dir>
 agent.on_class_dump(|c| { .. });        // your callback, as classes load
 agent.keep_class_dumps();               // keep them in memory, and at any time:
 for c in patchit::agent::class_dumps() {
-    c.write_to("classes")?;             // or send c.patched anywhere
+    my_store(&c.name, &c.patched);
 }
 ```
 
-The files go to `patched/`, `input/` and `original/`, each a tree of packages;
-`patched/` also has the generated and runtime classes, so it can be given to
-`javap` or a decompiler as is. The directory is not cleaned first.
+patchit only hands the bytes over: where they go is up to you.
+`crates/patchit-agent-example` writes them as `.class` files (`write_classes`).
 
 ### Library mode: a mod that gets the JVM
 

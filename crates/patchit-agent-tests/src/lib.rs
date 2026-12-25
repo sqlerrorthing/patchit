@@ -1336,6 +1336,14 @@ fn setup(agent: &mut patchit::agent::AgentBuilder) -> Result<()> {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
+    agent.on_class_dump(|c| {
+        let result = if c.patched.is_some() {
+            "patched"
+        } else {
+            "not patched"
+        };
+        eprintln!("dump {} {result}, {} failure(s)", c.name, c.failures.len());
+    });
     agent.add_all()?;
     Ok(())
 }

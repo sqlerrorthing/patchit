@@ -114,6 +114,14 @@ fn check(stdout: &str, stderr: &str) {
         warnings.len() == 1 && warnings[0].contains("t/Mispelled was never loaded"),
         "{warnings:?}"
     );
+    // A class whose only mixin failed is handed over too, without a result.
+    // `Shared` has mixins that failed and mixins that did not.
+    for line in [
+        "dump t/NotSub not patched, 1 failure(s)",
+        "dump t/Shared patched, 2 failure(s)",
+    ] {
+        assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
+    }
 }
 
 #[test]
@@ -126,9 +134,8 @@ fn on_load() {
     let out = command(&home, "java")
         .arg("-Xverify:all")
         .arg(format!(
-            "-agentpath:{}=dump={}",
-            lib_named("patchit_agent_tests").display(),
-            classes.join("dump").display()
+            "-agentpath:{}",
+            lib_named("patchit_agent_tests").display()
         ))
         .arg("-cp")
         .arg(&classes)
@@ -139,12 +146,6 @@ fn on_load() {
         &String::from_utf8_lossy(&out.stdout),
         &String::from_utf8_lossy(&out.stderr),
     );
-    // A class whose only mixin failed is dumped too, without a result.
-    let dump = classes.join("dump");
-    assert!(dump.join("input/t/NotSub.class").exists());
-    assert!(!dump.join("patched/t/NotSub.class").exists());
-    // `Shared` has mixins that failed and mixins that did not.
-    assert!(dump.join("patched/t/Shared.class").exists());
 }
 
 #[test]

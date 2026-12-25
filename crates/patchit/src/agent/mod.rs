@@ -18,8 +18,8 @@
 //! Then load it at startup, or into a JVM that is already running:
 //!
 //! ```text
-//! java -agentpath:/path/to/libmymod.so=dump=classes -jar game.jar
-//! jcmd <pid> JVMTI.agent_load /path/to/libmymod.so '"dump=/tmp/classes"'
+//! java -agentpath:/path/to/libmymod.so=verbose -jar game.jar
+//! jcmd <pid> JVMTI.agent_load /path/to/libmymod.so verbose
 //! ```
 //!
 //! (`jcmd` cuts an option at `=` unless it is in double quotes of its own.)
@@ -101,11 +101,11 @@
 //! file it got from the JVM, the one in the jar, the patched one, the
 //! classes generated for it, and what was injected or failed.
 //!
-//! * the option `dump=<dir>`, or [`AgentBuilder::dump_to`], writes them as
-//!   files;
 //! * [`AgentBuilder::on_class_dump`] passes each to a callback;
 //! * [`AgentBuilder::keep_class_dumps`] keeps them, and [`class_dumps`]
-//!   returns them whenever the host asks.
+//!   returns them whenever the caller asks.
+//!
+//! Where they go (files, an archive, the network) is up to the caller.
 //!
 //! # What was not applied
 //!
@@ -123,8 +123,8 @@
 //!
 //! The text after `=` in `-agentpath:lib=...` (or after the path in
 //! `JVMTI.agent_load`) is a comma separated list, see
-//! [`AgentBuilder::option`]. The agent itself reads only `dump=<dir>`; the
-//! others are for the setup function.
+//! [`AgentBuilder::option`]. They are for the setup function: the agent
+//! itself reads none.
 
 mod dump;
 mod hierarchy;
@@ -143,7 +143,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_uchar, c_void};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -323,17 +322,6 @@ impl AgentBuilder {
     {
         self.dumps.add(Box::new(f));
         self
-    }
-
-    /// Writes every [`ClassDump`] under `dir`, see [`ClassDump::write_to`].
-    /// The agent's option `dump=<dir>` does the same without a rebuild.
-    pub fn dump_to(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
-        let dir = dir.into();
-        self.on_class_dump(move |c| {
-            if let Err(e) = c.write_to(&dir) {
-                tracing::error!("dumping {} to {}: {e}", c.name, dir.display());
-            }
-        })
     }
 
     /// Keeps the last [`ClassDump`] of every class in memory, for
@@ -1119,13 +1107,6 @@ unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'sta
         .add_capabilities(&caps)
         .map_err(jvmti_err("AddCapabilities"))?;
 
-    let mut b = b;
-    if let Some(dir) = b.option("dump").map(PathBuf::from) {
-        if dir.as_os_str().is_empty() {
-            return Err(Error::msg("the option dump needs a directory: dump=<dir>"));
-        }
-        b.dump_to(dir);
-    }
     let AgentBuilder {
         mixins,
         transforms,
@@ -1289,12 +1270,12 @@ pub fn failures() -> Vec<Failure> {
 }
 
 /// The last [`ClassDump`] of every target class processed so far, in the
-/// order the classes were first seen: what to write out to get all patched
-/// classes at once, at any time.
+/// order the classes were first seen: all patched classes at once, at any
+/// time.
 ///
 /// ```ignore
 /// for c in patchit::agent::class_dumps() {
-///     c.write_to("dump")?;
+///     my_store(&c.name, c.patched.as_deref());
 /// }
 /// ```
 ///

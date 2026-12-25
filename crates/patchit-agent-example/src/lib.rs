@@ -40,8 +40,10 @@
 
 pub mod modded;
 
+use std::path::{Path, PathBuf};
+
 use patchit::Result;
-use patchit::agent::AgentBuilder;
+use patchit::agent::{AgentBuilder, ClassDump};
 use patchit::inject::{At, ClassEditor};
 use patchit::jni::errors::ThrowRuntimeExAndDefault;
 use patchit::jni::{EnvUnowned, jni_sig, jni_str};
@@ -151,9 +153,37 @@ fn setup(agent: &mut AgentBuilder) -> Result<()> {
 
 fn patches(agent: &mut AgentBuilder, editor: bool) -> Result<()> {
     init_logs(agent.flag("verbose"));
+    if let Some(dir) = agent.option("dump").map(PathBuf::from) {
+        agent.on_class_dump(move |c| {
+            if let Err(e) = write_classes(c, &dir) {
+                tracing::error!("cannot dump {}: {e}", c.name);
+            }
+        });
+    }
     agent.add_all()?;
     if editor && !agent.flag("no-editor") {
         shop_transform(agent);
+    }
+    Ok(())
+}
+
+/// What this library does with the classes patchit hands over: `.class`
+/// files under `input/`, `original/` and `patched/` of `dir`. `patched/` also
+/// gets the classes made for the patched one, so `javap` finds them.
+fn write_classes(c: &ClassDump, dir: &Path) -> std::io::Result<()> {
+    let extra = c.generated.iter().chain(&c.runtime);
+    let files = [
+        ("input", &c.name, Some(&c.input)),
+        ("original", &c.name, c.original.as_ref()),
+        ("patched", &c.name, c.patched.as_ref()),
+    ]
+    .into_iter()
+    .chain(extra.map(|g| ("patched", &g.name, Some(&g.bytes))));
+    for (kind, name, bytes) in files {
+        let Some(bytes) = bytes else { continue };
+        let path = dir.join(kind).join(format!("{name}.class"));
+        std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+        std::fs::write(path, bytes)?;
     }
     Ok(())
 }

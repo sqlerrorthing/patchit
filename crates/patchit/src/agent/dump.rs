@@ -1,9 +1,8 @@
-//! What the agent did to each class, for the caller to look at or save.
+//! What the agent did to each class, for the caller to look at or save. The agent
+//! only hands it over.
 
 use std::fmt;
-use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use patchit_inject::{Applied, GeneratedClass, NativeMethod, TransformOutput};
@@ -98,51 +97,6 @@ impl ClassDump {
             warnings: out.map(|o| o.warnings.clone()).unwrap_or_default(),
         }
     }
-
-    /// Writes the class files under `dir`, creating directories as needed:
-    ///
-    /// * `patched/`: [`patched`](Self::patched), with the
-    ///   [`generated`](Self::generated) and [`runtime`](Self::runtime)
-    ///   classes it needs, so that a decompiler or `javap` finds them;
-    /// * `input/`: [`input`](Self::input);
-    /// * `original/`: [`original`](Self::original).
-    ///
-    /// Each is a tree of packages (`patched/com/example/Game.class`).
-    /// The directory is not cleaned. Existing files are replaced, so of several classes with one name (in
-    /// different loaders, or names that differ only in case on a file
-    /// system that ignores it) the last one stays.
-    pub fn write_to(&self, dir: impl AsRef<Path>) -> io::Result<()> {
-        let dir = dir.as_ref();
-        write_class(&dir.join("input"), &self.name, &self.input)?;
-        if let Some(b) = &self.original {
-            write_class(&dir.join("original"), &self.name, b)?;
-        }
-        let patched = dir.join("patched");
-        if let Some(b) = &self.patched {
-            write_class(&patched, &self.name, b)?;
-        }
-        for c in self.generated.iter().chain(&self.runtime) {
-            write_class(&patched, &c.name, &c.bytes)?;
-        }
-        Ok(())
-    }
-}
-
-/// Writes `<root>/<name>.class`. The name comes from a class file: it must
-/// not lead out of `root`.
-fn write_class(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let bad = |part: &str| matches!(part, "" | "." | "..") || part.contains(['\\', ':', '\0']);
-    if name.split('/').any(bad) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("class name {name:?} is not a file name"),
-        ));
-    }
-    let path: PathBuf = root.join(format!("{name}.class"));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, bytes)
 }
 
 type Callback = Box<dyn Fn(&ClassDump) + Send + Sync>;
@@ -239,15 +193,5 @@ mod tests {
         d.keep();
         d.emit(dump("a/B", "x", b"1"));
         assert_eq!(d.kept().len(), 1);
-    }
-
-    #[test]
-    fn names_stay_inside_the_directory() {
-        let dir = std::env::temp_dir().join(format!("patchit-dump-names-{}", std::process::id()));
-        for name in ["../x", "/x", "a//b", "a/../../b", "C:x", "a\\b"] {
-            let e = dump(name, "x", b"").write_to(&dir).unwrap_err();
-            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{name}");
-        }
-        assert!(!dir.exists());
     }
 }
