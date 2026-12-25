@@ -156,6 +156,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -191,7 +197,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "patchit"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "inventory",
  "jni",
@@ -199,28 +205,32 @@ dependencies = [
  "patchit-inject",
  "patchit-macros",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
 name = "patchit-agent-example"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "ctor",
  "jni",
  "libloading",
  "patchit",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "patchit-agent-tests"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "patchit-bindgen"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-classfile",
  "patchit-mappings",
@@ -230,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-classfile"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "bitflags",
  "thiserror",
@@ -238,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-inject"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-classfile",
  "thiserror",
@@ -246,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-macros"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "patchit-mappings",
  "proc-macro2",
@@ -256,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "patchit-mapped-example"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "jni",
  "patchit",
@@ -265,19 +275,27 @@ dependencies = [
 
 [[package]]
 name = "patchit-mappings"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "patchit-unhook-tests"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "jni",
  "libloading",
  "patchit",
+ "tracing",
+ "tracing-subscriber",
 ]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "proc-macro2"
@@ -326,6 +344,15 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
 
 [[package]]
 name = "simd_cesu8"
@@ -382,6 +409,42 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
+name = "tracing"
+version = "0.1.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
+dependencies = [
+ "pin-project-lite",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-core"
+version = "0.1.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]

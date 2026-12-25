@@ -11,7 +11,7 @@ use jni::sys::{jclass, jint, jmethodID};
 use jni::{Env, jni_sig, jni_str};
 
 use super::sys::{self, EventCallbacks, JvmtiError};
-use super::{Agent, CALLBACKS, LogLevel, error, leftover, library, running, set_running};
+use super::{Agent, CALLBACKS, leftover, library, running, set_running};
 use crate::binding;
 use crate::error::{Error, Result};
 
@@ -70,6 +70,10 @@ pub struct Unhooked {
 ///   and still run must end too, even if they belong to the host: they call
 ///   the library when they end (`attach_current_thread_for_scope` does
 ///   not).
+/// * Stop the `tracing` subscriber. End its threads too. On Linux,
+///   thread-locals with destructors, which `tracing_subscriber::fmt` leaves
+///   in every thread that logged, keep the library mapped after `dlclose`
+///   until those threads end.
 /// * See virtual threads that wait inside a patched method. When such a
 ///   method goes on and calls a handler, it gets an `UnsatisfiedLinkError`.
 ///
@@ -178,9 +182,7 @@ impl Agent {
         // corrupts its memory when two environments are disposed of while
         // other threads load classes, and `unique` has the second one.
         let restored = self.restored.load(Ordering::SeqCst);
-        if self.log >= LogLevel::Normal {
-            eprintln!("[patchit] unhooked: {restored} class(es) restored");
-        }
+        tracing::info!("unhooked: {restored} class(es) restored");
         set_running(None);
         Ok(restored)
     }
@@ -213,9 +215,7 @@ impl Agent {
             }
             if started.elapsed() > LOADING {
                 // The JVM refused the class after we patched it.
-                if self.log >= LogLevel::Verbose {
-                    eprintln!("[patchit] never defined: {}", missing.join(", "));
-                }
+                tracing::debug!("never defined: {}", missing.join(", "));
                 return Ok(restored);
             }
             backoff.wait();
@@ -462,11 +462,11 @@ pub fn unhook_c(timeout_ms: jint) -> jint {
     match catch_unwind(AssertUnwindSafe(|| unhook_timeout(timeout))) {
         Ok(Ok(_)) => 0,
         Ok(Err(e)) => {
-            error(format!("cannot unhook: {e}"));
+            tracing::error!("cannot unhook: {e}");
             1
         }
         Err(_) => {
-            error("cannot unhook: panicked");
+            tracing::error!("cannot unhook: panicked");
             1
         }
     }
@@ -478,7 +478,7 @@ pub fn unhook_c(timeout_ms: jint) -> jint {
 ///
 /// `before` runs first on the new thread: end the mod's own threads and
 /// close its windows and hooks there. If `unhook` fails, the error is
-/// printed and the DLL stays loaded; `unload` can be called again.
+/// logged and the DLL stays loaded; `unload` can be called again.
 ///
 /// It takes back one `LoadLibrary`. The DLL stays loaded as long as others
 /// hold it.
@@ -531,8 +531,8 @@ pub unsafe fn unload(timeout: Duration, before: impl FnOnce() + Send + 'static) 
                 // Safety: nothing uses the DLL any more; this thread ends in
                 // the system's code.
                 Ok(Ok(_)) => unsafe { FreeLibraryAndExitThread(module as *mut c_void, 0) },
-                Ok(Err(e)) => error(format!("cannot unload: {e}")),
-                Err(_) => error("cannot unload: panicked"),
+                Ok(Err(e)) => tracing::error!("cannot unload: {e}"),
+                Err(_) => tracing::error!("cannot unload: panicked"),
             }
         })
         .map_err(|e| Error::msg(format!("cannot start a thread: {e}")))?;

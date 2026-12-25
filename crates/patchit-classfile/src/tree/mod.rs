@@ -150,6 +150,40 @@ impl<'a> Code<'a> {
             .filter(|(_, i)| !i.is_pseudo())
     }
 
+    /// Copies borrowed strings. Raw attributes are left out, as they refer
+    /// to the constant pool of the class.
+    pub fn into_owned(self) -> Code<'static> {
+        Code {
+            max_stack: self.max_stack,
+            max_locals: self.max_locals,
+            insns: self.insns.into_iter().map(Insn::into_owned).collect(),
+            try_catch_blocks: self
+                .try_catch_blocks
+                .into_iter()
+                .map(|t| TryCatchBlock {
+                    start: t.start,
+                    end: t.end,
+                    handler: t.handler,
+                    catch_type: t.catch_type.map(JStr::into_owned),
+                })
+                .collect(),
+            local_variables: self
+                .local_variables
+                .into_iter()
+                .map(|v| LocalVariable {
+                    name: v.name.into_owned(),
+                    desc: v.desc.into_owned(),
+                    signature: v.signature.map(JStr::into_owned),
+                    start: v.start,
+                    end: v.end,
+                    index: v.index,
+                })
+                .collect(),
+            attributes: Vec::new(),
+            next_label: self.next_label,
+        }
+    }
+
     /// Inserts `insns` at `index`, giving every label they use a fresh id
     /// so they can't clash with this method's labels. Use it to splice code
     /// taken from another method. Returns the number of inserted elements.
@@ -219,6 +253,12 @@ impl<'a> ClassNode<'a> {
     /// Finds a field by name.
     pub fn field(&self, name: &str) -> Option<&FieldNode<'a>> {
         self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// The constant pool of the class file this node was read from, to
+    /// decode raw attributes.
+    pub fn original_pool(&self) -> Option<&ConstantPool<'a>> {
+        self.origin.pool.as_ref()
     }
 
     /// Forgets the original constant pool, so the writer builds a fresh,

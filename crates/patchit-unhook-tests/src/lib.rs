@@ -1,10 +1,14 @@
 //! Mixins that the tests in `tests/` put into a JVM and take out again,
 //! after which they unload this library.
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use patchit::Result;
+use patchit::agent::AgentBuilder;
 use patchit::prelude::*;
+
+mod logs;
 
 patchit::java_class! {
     pub Early => early.Early,
@@ -121,7 +125,36 @@ impl GreeterMixin {
     }
 }
 
-patchit::library!();
+/// Class dump callbacks that exist.
+static CALLBACKS: AtomicI32 = AtomicI32::new(0);
+
+struct Alive;
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        CALLBACKS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn setup(agent: &mut AgentBuilder) -> Result<()> {
+    logs::init();
+    CALLBACKS.fetch_add(1, Ordering::SeqCst);
+    let alive = Alive;
+    agent.on_class_dump(move |_| {
+        let _ = &alive;
+    });
+    agent.keep_class_dumps();
+    agent.add_all()?;
+    Ok(())
+}
+
+patchit::library!(setup = setup);
+
+/// How much there is of class dumps: callbacks and kept dumps.
+#[unsafe(no_mangle)]
+pub extern "system" fn mod_dumps() -> jint {
+    CALLBACKS.load(Ordering::SeqCst) + patchit::agent::class_dumps().len() as jint
+}
 
 /// The mod unloads itself, as an injected one does.
 #[cfg(windows)]

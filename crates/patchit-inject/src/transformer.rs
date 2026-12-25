@@ -8,6 +8,7 @@ use patchit_classfile::hierarchy::{Chain, NoHierarchy};
 use patchit_classfile::{ClassFile, ClassHierarchy, ClassNode, Hierarchy, Insn, Label};
 
 use crate::error::{Error, ErrorKind, Location, Result};
+use crate::foreign::{Foreign, Reference};
 use crate::handler::{HandlerSink, NativeMethod, NativePlacement};
 use crate::injector::{Anchors, DynHierarchy, InjectContext, InsnHandle, Shared, local_slot};
 use crate::local::CapturedLocal;
@@ -34,6 +35,9 @@ pub struct TransformEnv<'h> {
     pub can_add_members: bool,
     pub natives: NativePlacement,
     pub bridge_suffix: &'h str,
+    /// The class file before other tools changed it; see
+    /// [`with_original`](Self::with_original).
+    pub original: Option<&'h [u8]>,
 }
 
 impl<'h> TransformEnv<'h> {
@@ -44,6 +48,7 @@ impl<'h> TransformEnv<'h> {
             can_add_members: true,
             natives: NativePlacement::Auto,
             bridge_suffix: DEFAULT_BRIDGE_SUFFIX,
+            original: None,
         }
     }
 
@@ -58,6 +63,20 @@ impl<'h> TransformEnv<'h> {
 
     pub fn with_natives(mut self, placement: NativePlacement) -> Self {
         self.natives = placement;
+        self
+    }
+
+    /// Gives the class file as it was before another tool, such as the
+    /// original Mixin, changed it: usually the one in the jar.
+    ///
+    /// Injection points are then looked up in the original code. Ordinals
+    /// and slices do not depend on what others inserted, and an instruction
+    /// that a `@Redirect` or a `@WrapOperation` replaced is still found: the
+    /// call of that handler is patched in its place, so a
+    /// [`WrapOperation`](crate::injectors::WrapOperation) here wraps it.
+    /// Bytes that are not of the same class are ignored.
+    pub fn with_original(mut self, original: Option<&'h [u8]>) -> Self {
+        self.original = original;
         self
     }
 
@@ -81,6 +100,7 @@ impl fmt::Debug for TransformEnv<'_> {
             .field("can_add_members", &self.can_add_members)
             .field("natives", &self.natives)
             .field("bridge_suffix", &self.bridge_suffix)
+            .field("original", &self.original.map(<[u8]>::len))
             .finish_non_exhaustive()
     }
 }
@@ -337,6 +357,8 @@ pub fn apply(
     let mut anchors: HashMap<usize, Anchors> = HashMap::new();
     let mut touched: HashSet<usize> = HashSet::new();
     let mut applied = Vec::new();
+    let foreign = Foreign::new(class, env.original);
+    let mut references: HashMap<usize, Option<Reference<'_>>> = HashMap::new();
 
     for patch in patches {
         let mut loc = Location {
@@ -362,9 +384,10 @@ pub fn apply(
             let inj = &patch.injections[ii];
             loc.injection = Some(inj.name.clone());
             let mut total = 0;
+            let mut lost: Vec<String> = Vec::new();
             let mut selected = BTreeSet::new();
             for s in &inj.methods {
-                let found = select_methods(class, s);
+                let found = foreign.select(class, select_methods(class, s));
                 if s.loose && s.desc.is_some() && found.len() > 1 {
                     return Err(Error::new(ErrorKind::Unsupported(format!(
                         "the handler's types fit {} overloads of {s}: give the descriptor in \
@@ -378,32 +401,66 @@ pub fn apply(
             for mi in selected {
                 let m = &class.methods[mi];
                 let method_name = format!("{}{}", m.name, m.desc);
-                let Some(code) = &m.code else {
+                if m.code.is_none() {
                     shared
                         .warnings
                         .push(format!("{loc}: target method {method_name} has no code"));
                     continue;
-                };
+                }
                 let mloc = Location {
                     method: Some(method_name.clone()),
                     ..loc.clone()
                 };
-                let cx = PointContext {
-                    class,
-                    method: m,
-                    code,
-                };
-                let mut found = Vec::new();
-                for at in &inj.at {
-                    found.extend(at.resolve(&cx).map_err(|e| e.fill(&mloc))?);
+                let a = anchors.entry(mi).or_default();
+                let reference = references.entry(mi).or_insert_with(|| {
+                    let r = foreign.reference(class, mi, a, &mut shared.warnings);
+                    a.local_limit = r.as_ref().and_then(|r| r.limit);
+                    r
+                });
+                let mut handles: Vec<InsnHandle> = Vec::new();
+                match reference.as_mut().filter(|_| !a.overwritten) {
+                    Some(r) => {
+                        for at in &inj.at {
+                            let found = r
+                                .resolve(at, &foreign, class, mi, a)
+                                .map_err(|e| e.fill(&mloc))?;
+                            handles.extend(found.handles);
+                            lost.extend(found.lost.into_iter().map(|what| {
+                                format!("{what} in {method_name} was removed by {}", r.mixins())
+                            }));
+                        }
+                    }
+                    None => {
+                        let m = &class.methods[mi];
+                        let cx = PointContext {
+                            class,
+                            method: m,
+                            code: m.code.as_ref().unwrap(),
+                        };
+                        let mut found = Vec::new();
+                        for at in &inj.at {
+                            found.extend(at.resolve(&cx).map_err(|e| e.fill(&mloc))?);
+                        }
+                        found.sort_unstable();
+                        found.dedup();
+                        let code = class.methods[mi].code.as_mut().unwrap();
+                        handles.extend(found.iter().rev().map(|&i| a.anchor(code, i)));
+                    }
                 }
-                found.sort_unstable();
-                found.dedup();
+                let m = &class.methods[mi];
+                let code = m.code.as_ref().unwrap();
+                handles.sort_by_key(|h| code.label_position(h.0));
+                handles.dedup();
                 if inj.injector.uses_this() && m.name == "<init>" {
+                    let cx = PointContext {
+                        class,
+                        method: m,
+                        code,
+                    };
                     let mut body = Vec::new();
                     CtorHead.find(&cx, &mut body)?;
-                    if let (Some(first), Some(body)) = (found.first(), body.first()) {
-                        if first < body {
+                    if let (Some(&first), Some(body)) = (handles.first(), body.first()) {
+                        if a.index(code, first) < *body {
                             return Err(Error::new(ErrorKind::Unsupported(
                                 "the handler takes the target instance, which does not exist \
                                  before the constructor calls super(..): use ctor_head instead \
@@ -414,12 +471,6 @@ pub fn apply(
                         }
                     }
                 }
-                let a = anchors.entry(mi).or_default();
-                let code = class.methods[mi].code.as_mut().unwrap();
-                let mut handles: Vec<InsnHandle> =
-                    found.iter().rev().map(|&i| a.anchor(code, i)).collect();
-                handles.reverse();
-                handles.dedup();
                 total += handles.len();
                 applied.push(crate::transformer::Applied {
                     patch: patch.name.clone(),
@@ -446,7 +497,15 @@ pub fn apply(
                             .locals
                             .iter()
                             .map(|l| {
-                                let slot = local_slot(class, m, &h_all, l, (h, at), !l.mutable)?;
+                                let slot = local_slot(
+                                    class,
+                                    m,
+                                    &h_all,
+                                    l,
+                                    (h, at),
+                                    a.local_limit,
+                                    !l.mutable,
+                                )?;
                                 Ok(CapturedLocal {
                                     ty: l.ty.clone(),
                                     slot,
@@ -469,6 +528,14 @@ pub fn apply(
                 plan.extend(groups);
             }
             if let Some(r) = inj.require {
+                if total < r && !lost.is_empty() {
+                    return Err(Error::new(ErrorKind::Removed {
+                        required: r,
+                        found: total,
+                        reason: lost.join("; "),
+                    })
+                    .fill(&loc));
+                }
                 if total < r {
                     return Err(Error::new(ErrorKind::NotEnoughTargets {
                         required: r,
@@ -476,6 +543,9 @@ pub fn apply(
                     })
                     .fill(&loc));
                 }
+            }
+            for l in lost {
+                shared.warnings.push(format!("{loc}: {l}"));
             }
             if let Some(a) = inj.allow {
                 if total > a {

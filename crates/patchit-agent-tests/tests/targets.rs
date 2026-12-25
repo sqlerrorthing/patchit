@@ -43,6 +43,8 @@ const EXPECTED: &[&str] = &[
     "Statics = 15,20,2004",
     "StaticsNoInit = 2,4",
     "Loaders = 1020:true:11:35:12 2040:true:21:35:24",
+    // (price(3) + 1) * 10 * 1000 + price(4) + 1
+    "Mixed = 70009",
     "Report = 10 t/Shared t/Mispelled,t/NeverLoaded",
 ];
 
@@ -101,14 +103,25 @@ fn check(stdout: &str, stderr: &str) {
     }
     let refused: std::collections::BTreeSet<&str> = stderr
         .lines()
-        .filter(|l| l.contains("[patchit] error"))
+        .filter(|l| l.contains("ERROR patchit::agent"))
         .collect();
     assert_eq!(refused.len(), REFUSED.len(), "{stderr}");
-    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("warning: ")).collect();
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("WARN patchit::agent"))
+        .collect();
     assert!(
         warnings.len() == 1 && warnings[0].contains("t/Mispelled was never loaded"),
         "{warnings:?}"
     );
+    // A class whose only mixin failed is handed over too, without a result.
+    // `Shared` has mixins that failed and mixins that did not.
+    for line in [
+        "dump t/NotSub not patched, 1 failure(s)",
+        "dump t/Shared patched, 2 failure(s)",
+    ] {
+        assert!(stderr.contains(line), "missing {line:?} in\n{stderr}");
+    }
 }
 
 #[test]

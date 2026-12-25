@@ -17,6 +17,7 @@ use patchit_classfile::{
 };
 
 use crate::error::{ErrorKind, Location, Result};
+use crate::foreign::Bound;
 use crate::handler::{Callee, Handler, HandlerSink};
 use crate::injectors::Replacement;
 use crate::local::{CapturedLocal, LocalSelector, Slots};
@@ -84,6 +85,13 @@ pub(crate) struct Anchors {
     /// Handlers that take the place of operations once all patches are
     /// applied, by the anchor of the operation.
     pub replacements: Vec<(Label, Replacement)>,
+    /// Calls of other tools' handlers whose place original instructions have
+    /// taken until all patches are applied.
+    pub substitutes: Vec<(Label, Bound)>,
+    /// Local variable slots from this one on were added by other tools.
+    pub local_limit: Option<u16>,
+    /// The body was replaced, nothing original is left.
+    pub overwritten: bool,
 }
 
 impl Anchors {
@@ -163,6 +171,7 @@ pub(crate) fn local_slot<'a>(
     hierarchy: &dyn ClassHierarchy,
     selector: &LocalSelector,
     (h, at): (InsnHandle, usize),
+    limit: Option<u16>,
     read_only: bool,
 ) -> Result<u16> {
     let code = method.code.as_ref().expect("target method has code");
@@ -171,7 +180,11 @@ pub(crate) fn local_slot<'a>(
         .locals_at(h.0, &class.name, hierarchy)
         .ok()
         .flatten()
-        .map(|types| Slots { types, hierarchy });
+        .map(|types| Slots {
+            types,
+            hierarchy,
+            limit,
+        });
     selector.resolve_with(method, code, at, slots.as_ref(), read_only)
 }
 
@@ -277,6 +290,8 @@ impl<'c, 'a> InjectContext<'c, 'a> {
             .copied()
             .collect();
         self.anchors.replacements.clear();
+        self.anchors.substitutes.clear();
+        self.anchors.overwritten = true;
         let code = self.code_mut();
         code.insns
             .retain(|i| matches!(i, Insn::Label(l) if anchors.contains(l)));
@@ -392,6 +407,7 @@ impl<'c, 'a> InjectContext<'c, 'a> {
             self.hierarchy.0,
             selector,
             (h, self.index(h)),
+            self.anchors.local_limit,
             false,
         )
     }

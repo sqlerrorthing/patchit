@@ -157,8 +157,14 @@ struct Mod {
 impl Mod {
     fn init(&self, host: &Host) {
         let f: libloading::Symbol<Init> = unsafe { self.lib.get(b"patchit_init\0") }.unwrap();
-        let r = unsafe { f(host.vm.get_raw(), c"verbose".as_ptr(), std::ptr::null_mut()) };
+        let r = unsafe { f(host.vm.get_raw(), c"".as_ptr(), std::ptr::null_mut()) };
         assert_eq!(r, 0);
+    }
+
+    fn dumps(&self) -> jint {
+        let f: libloading::Symbol<extern "system" fn() -> jint> =
+            unsafe { self.lib.get(b"mod_dumps\0") }.unwrap();
+        f()
     }
 
     /// `patchit_unhook` on a thread the JVM does not know.
@@ -212,7 +218,9 @@ fn unhook_and_unload() {
         m.init(&host);
         assert_eq!(host.string("describe"), patched, "round {round}, again");
 
+        assert!(m.dumps() > 1, "round {round}");
         assert_eq!(m.unhook(LONG), 0);
+        assert_eq!(m.dumps(), 0, "round {round}");
         let original = expected(EARLY, LATE, round + 1);
         assert_eq!(host.string("describe"), original, "round {round}");
         host.unload(m);

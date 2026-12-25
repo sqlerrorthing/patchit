@@ -2,7 +2,7 @@
 //! library is loaded, then the host passes the JVM with `mod_start(vm)`.
 //! The test is the host: a JVM from the invocation API and `dlopen`.
 
-use std::ffi::c_void;
+use std::ffi::{CString, c_char, c_void};
 
 use jni::objects::{JString, JValue};
 use jni::sys::{JavaVM as RawVm, jint};
@@ -13,6 +13,7 @@ mod common;
 use common::*;
 
 type ModStart = unsafe extern "system" fn(*mut RawVm, *mut c_void) -> jint;
+type ModDump = unsafe extern "system" fn(*const c_char) -> jint;
 
 /// `demo.Main.describe(tag, late)`.
 fn describe(env: &mut Env<'_>, tag: &str, late: bool) -> jni::errors::Result<String> {
@@ -67,6 +68,16 @@ fn mod_registers_on_load_and_installs_with_the_jvm() {
         .attach_current_thread(|env| describe(env, "after", true))
         .unwrap();
     assert_eq!(after, format!("after {PATCHED}"));
+
+    // Every class patched so far, when the host asks for it.
+    let dump: libloading::Symbol<ModDump> = unsafe { lib.get(b"mod_dump\0") }.unwrap();
+    let dir = classes.join("dump");
+    let path = CString::new(dir.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { dump(path.as_ptr()) }, 3);
+    for class in ["demo/Game", "demo/Late", "demo/Shop"] {
+        let patched = class_file(&dir.join("patched"), class);
+        assert_ne!(patched, class_file(&classes, class));
+    }
 
     // The patches are installed once.
     let r = unsafe { start(vm.get_raw(), std::ptr::null_mut()) };

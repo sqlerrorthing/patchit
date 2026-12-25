@@ -125,6 +125,13 @@ fn method_handle<'a>(insn: &Insn<'a>) -> Option<Handle<'a>> {
     })
 }
 
+/// Pushes the method handle that performs the call or field access `insn`.
+pub(crate) fn push_method_handle<'a>(b: &mut CodeBuilder<'_, 'a>, insn: &Insn<'a>) {
+    if let Some(handle) = method_handle(insn) {
+        b.emit(Insn::Ldc(Constant::MethodHandle(handle)));
+    }
+}
+
 /// Pushes the `Operation` that does what `insn` does, whose operands are
 /// `operands`.
 pub(super) fn push_original<'a>(b: &mut CodeBuilder<'_, 'a>, insn: Insn<'a>, operands: &[String]) {

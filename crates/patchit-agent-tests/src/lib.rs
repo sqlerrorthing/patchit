@@ -1282,6 +1282,23 @@ impl TwiceMixin {
     }
 }
 
+#[mixin(target = "t/MixedGame")]
+struct MixedMixin;
+
+#[mixin_impl]
+impl MixedMixin {
+    /// Another tool redirected this call: its handler gets wrapped.
+    #[wrap_operation(method = "total", at = invoke("price", ordinal = 0))]
+    fn first(env: &mut Env, x: i32, original: Operation<i32>) -> Result<i32> {
+        Ok(original.call(env, (x,))? * 10)
+    }
+
+    #[modify_expression_value(method = "total", at = invoke("price", ordinal = 1))]
+    fn second(original: i32) -> i32 {
+        original + 1
+    }
+}
+
 #[mixin(targets = ["t/NeverLoaded", "t/Mispelled"])]
 struct UnloadedMixin;
 
@@ -1313,4 +1330,22 @@ impl ReportMixin {
     }
 }
 
-patchit::agent!();
+fn setup(agent: &mut patchit::agent::AgentBuilder) -> Result<()> {
+    // The tests read stderr. No subscriber was installed before.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    agent.on_class_dump(|c| {
+        let result = if c.patched.is_some() {
+            "patched"
+        } else {
+            "not patched"
+        };
+        eprintln!("dump {} {result}, {} failure(s)", c.name, c.failures.len());
+    });
+    agent.add_all()?;
+    Ok(())
+}
+
+patchit::agent!(setup = setup);

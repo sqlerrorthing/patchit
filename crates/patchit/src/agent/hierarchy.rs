@@ -53,7 +53,9 @@ impl<'a, 'local> JvmHierarchy<'a, 'local> {
         self.read(name).is_some()
     }
 
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
+    /// The class file of `name` as the loader has it, before any
+    /// transformation.
+    pub(crate) fn read(&self, name: &str) -> Option<Vec<u8>> {
         let mut env = self.env.borrow_mut();
         let env: &mut Env<'local> = &mut env;
         let r = env.with_local_frame(8, |env| -> jni::errors::Result<Option<Vec<u8>>> {

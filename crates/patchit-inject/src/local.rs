@@ -62,6 +62,8 @@ impl CapturedLocal {
 pub(crate) struct Slots<'c, 'a> {
     pub types: Vec<VType<'a>>,
     pub hierarchy: &'c dyn ClassHierarchy,
+    /// Slots from this one on are not variables of the original method.
+    pub limit: Option<u16>,
 }
 
 fn is_ref(ty: &str) -> bool {
@@ -271,7 +273,10 @@ impl LocalSelector {
                 .collect()
         } else if let Some(s) = slots {
             let first = (!method.access.contains(AccessFlags::STATIC)) as u16;
-            (first..s.types.len() as u16)
+            (first
+                ..s.limit
+                    .map_or(s.types.len(), |l| s.types.len().min(l as usize))
+                    as u16)
                 .filter(|&i| s.is(i, &self.ty))
                 .collect()
         } else {
