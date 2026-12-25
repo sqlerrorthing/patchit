@@ -3,19 +3,19 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/sqlerrorthing/patchit"
 
 [workspace.dependencies]
-patchit = { version = "0.3.0", path = "crates/patchit" }
-patchit-bindgen = { version = "0.3.0", path = "crates/patchit-bindgen" }
-patchit-classfile = { version = "0.3.0", path = "crates/patchit-classfile" }
-patchit-inject = { version = "0.3.0", path = "crates/patchit-inject" }
-patchit-macros = { version = "0.3.0", path = "crates/patchit-macros" }
-patchit-mappings = { version = "0.3.0", path = "crates/patchit-mappings" }
+patchit = { version = "0.4.0", path = "crates/patchit" }
+patchit-bindgen = { version = "0.4.0", path = "crates/patchit-bindgen" }
+patchit-classfile = { version = "0.4.0", path = "crates/patchit-classfile" }
+patchit-inject = { version = "0.4.0", path = "crates/patchit-inject" }
+patchit-macros = { version = "0.4.0", path = "crates/patchit-macros" }
+patchit-mappings = { version = "0.4.0", path = "crates/patchit-mappings" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
