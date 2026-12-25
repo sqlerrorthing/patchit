@@ -9,6 +9,7 @@
 use patchit_classfile::{CodeBuilder, Constant, Handle, HandleKind, Insn, Label};
 
 use crate::error::{ErrorKind, Result};
+use crate::foreign::Bound;
 use crate::handler::{Callee, Cells};
 use crate::injector::{InjectContext, InsnHandle};
 use crate::runtime::{OPERATION, boxing};
@@ -87,6 +88,12 @@ pub(crate) fn apply(cx: &mut InjectContext<'_, '_>) -> Result<()> {
     for (label, r) in std::mem::take(&mut cx.anchors.replacements) {
         emit(cx, label, &r)?;
     }
+    // Calls of other tools' handlers nobody replaced go back.
+    for (label, bound) in std::mem::take(&mut cx.anchors.substitutes) {
+        if !cx.anchors.replaced.contains(&label) {
+            bound.call(&mut cx.replace(InsnHandle(label))?);
+        }
+    }
     Ok(())
 }
 
@@ -97,6 +104,15 @@ fn emit(cx: &mut InjectContext<'_, '_>, label: Label, r: &Replacement) -> Result
         // Someone else changed the instruction.
         return Err(ErrorKind::Conflict.into());
     }
+    let substitutes = &mut cx.anchors.substitutes;
+    let bound = substitutes
+        .iter()
+        .position(|(l, _)| *l == label)
+        .map(|i| substitutes.remove(i).1);
+    let original = match &bound {
+        Some(b) => Original::Substitute(b),
+        None => Original::Insn(original),
+    };
     let mut b = replace(cx, h)?;
     let steps = || r.redirect.iter().chain(&r.wraps);
     let mut cells = Cells::default();
@@ -116,6 +132,13 @@ fn emit(cx: &mut InjectContext<'_, '_>, label: Label, r: &Replacement) -> Result
     Ok(())
 }
 
+/// What the innermost handler gets as the original operation.
+enum Original<'c, 'a> {
+    Insn(Insn<'a>),
+    /// Another tool's handler, which had taken its place before.
+    Substitute(&'c Bound),
+}
+
 /// Calls the handler of `step`; what comes before the target instance is on
 /// the stack.
 fn call(b: &mut CodeBuilder<'_, '_>, step: &Step, cells: &Cells) {
@@ -133,7 +156,7 @@ fn call(b: &mut CodeBuilder<'_, '_>, step: &Step, cells: &Cells) {
 /// without wraps: the redirect or the original.
 fn push_operation<'a>(
     b: &mut CodeBuilder<'_, 'a>,
-    original: Insn<'a>,
+    original: Original<'_, 'a>,
     r: &Replacement,
     wraps: &[Step],
     cells: &Cells,
@@ -141,7 +164,12 @@ fn push_operation<'a>(
     let (step, inner) = match (wraps.split_last(), &r.redirect) {
         (Some((step, inner)), _) => (step, Some(inner)),
         (None, Some(step)) => (step, None),
-        (None, None) => return push_original(b, original, &r.operation.operands),
+        (None, None) => {
+            return match original {
+                Original::Insn(insn) => push_original(b, insn, &r.operation.operands),
+                Original::Substitute(bound) => bound.push_operation(b),
+            };
+        }
     };
     // Operation.bind(handler, new Object[] {operation, this, locals...})
     let c = &step.callee;

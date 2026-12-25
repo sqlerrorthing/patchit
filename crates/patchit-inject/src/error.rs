@@ -49,6 +49,15 @@ pub enum ErrorKind {
     /// Fewer injections than `require` succeeded.
     #[error("expected at least {required} injection(s), found {found}")]
     NotEnoughTargets { required: usize, found: usize },
+    /// Fewer injections than `require` succeeded, because another tool,
+    /// such as a mixin of the original Mixin, took out instructions they
+    /// need.
+    #[error("expected at least {required} injection(s), found {found}: {reason}")]
+    Removed {
+        required: usize,
+        found: usize,
+        reason: String,
+    },
     /// More injections than `allow` were found.
     #[error("at most {allowed} injection(s) allowed, found {found}")]
     TooManyTargets { allowed: usize, found: usize },

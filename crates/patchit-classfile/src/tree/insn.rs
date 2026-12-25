@@ -81,6 +81,19 @@ pub struct Handle<'a> {
     pub interface: bool,
 }
 
+impl Handle<'_> {
+    /// Copies borrowed strings.
+    pub fn into_owned(self) -> Handle<'static> {
+        Handle {
+            kind: self.kind,
+            owner: self.owner.into_owned(),
+            name: self.name.into_owned(),
+            desc: self.desc.into_owned(),
+            interface: self.interface,
+        }
+    }
+}
+
 /// A dynamically-computed constant (`CONSTANT_Dynamic`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstantDynamic<'a> {
@@ -116,6 +129,26 @@ impl Constant<'_> {
             Constant::Long(_) | Constant::Double(_) => true,
             Constant::Dynamic(d) => matches!(d.desc.as_bytes(), b"J" | b"D"),
             _ => false,
+        }
+    }
+
+    /// Copies borrowed strings.
+    pub fn into_owned(self) -> Constant<'static> {
+        match self {
+            Constant::Int(v) => Constant::Int(v),
+            Constant::Float(v) => Constant::Float(v),
+            Constant::Long(v) => Constant::Long(v),
+            Constant::Double(v) => Constant::Double(v),
+            Constant::String(s) => Constant::String(s.into_owned()),
+            Constant::Class(s) => Constant::Class(s.into_owned()),
+            Constant::MethodType(s) => Constant::MethodType(s.into_owned()),
+            Constant::MethodHandle(h) => Constant::MethodHandle(h.into_owned()),
+            Constant::Dynamic(d) => Constant::Dynamic(Box::new(ConstantDynamic {
+                name: d.name.into_owned(),
+                desc: d.desc.into_owned(),
+                bootstrap: d.bootstrap.into_owned(),
+                args: d.args.into_iter().map(Constant::into_owned).collect(),
+            })),
         }
     }
 }
@@ -174,6 +207,23 @@ pub enum VType<'a> {
     /// The result of a `new` instruction placed right after this label,
     /// before its constructor was called.
     Uninitialized(Label),
+}
+
+impl VType<'_> {
+    /// Copies borrowed strings.
+    pub fn into_owned(self) -> VType<'static> {
+        match self {
+            VType::Top => VType::Top,
+            VType::Integer => VType::Integer,
+            VType::Float => VType::Float,
+            VType::Long => VType::Long,
+            VType::Double => VType::Double,
+            VType::Null => VType::Null,
+            VType::UninitializedThis => VType::UninitializedThis,
+            VType::Object(n) => VType::Object(n.into_owned()),
+            VType::Uninitialized(l) => VType::Uninitialized(l),
+        }
+    }
 }
 
 /// A stack map frame in *expanded* form: the full list of locals and stack
@@ -337,6 +387,76 @@ impl<'a> Insn<'a> {
             self,
             Insn::Label(_) | Insn::LineNumber { .. } | Insn::Frame(_)
         )
+    }
+
+    /// Copies borrowed strings.
+    pub fn into_owned(self) -> Insn<'static> {
+        match self {
+            Insn::Label(l) => Insn::Label(l),
+            Insn::LineNumber { line, start } => Insn::LineNumber { line, start },
+            Insn::Frame(f) => Insn::Frame(Frame {
+                locals: f.locals.into_iter().map(VType::into_owned).collect(),
+                stack: f.stack.into_iter().map(VType::into_owned).collect(),
+            }),
+            Insn::Simple(op) => Insn::Simple(op),
+            Insn::Int(op, v) => Insn::Int(op, v),
+            Insn::Var(op, v) => Insn::Var(op, v),
+            Insn::Type(op, t) => Insn::Type(op, t.into_owned()),
+            Insn::Field {
+                op,
+                owner,
+                name,
+                desc,
+            } => Insn::Field {
+                op,
+                owner: owner.into_owned(),
+                name: name.into_owned(),
+                desc: desc.into_owned(),
+            },
+            Insn::Method {
+                op,
+                owner,
+                name,
+                desc,
+                interface,
+            } => Insn::Method {
+                op,
+                owner: owner.into_owned(),
+                name: name.into_owned(),
+                desc: desc.into_owned(),
+                interface,
+            },
+            Insn::InvokeDynamic {
+                name,
+                desc,
+                bootstrap,
+                args,
+            } => Insn::InvokeDynamic {
+                name: name.into_owned(),
+                desc: desc.into_owned(),
+                bootstrap: bootstrap.into_owned(),
+                args: args.into_iter().map(Constant::into_owned).collect(),
+            },
+            Insn::Jump(op, l) => Insn::Jump(op, l),
+            Insn::Ldc(c) => Insn::Ldc(c.into_owned()),
+            Insn::Iinc { var, incr } => Insn::Iinc { var, incr },
+            Insn::TableSwitch {
+                low,
+                high,
+                default,
+                targets,
+            } => Insn::TableSwitch {
+                low,
+                high,
+                default,
+                targets,
+            },
+            Insn::LookupSwitch { default, pairs } => Insn::LookupSwitch { default, pairs },
+            Insn::MultiANewArray { desc, dims } => Insn::MultiANewArray {
+                desc: desc.into_owned(),
+                dims,
+            },
+        }
     }
 
     /// Calls `f` on every label this element refers to (including the

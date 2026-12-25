@@ -105,6 +105,7 @@
 mod concat;
 pub mod edit;
 mod error;
+mod foreign;
 pub mod handler;
 pub mod injector;
 pub mod injectors;
