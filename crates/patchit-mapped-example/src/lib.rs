@@ -40,6 +40,14 @@ pub mod bindings {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+/// Named and runtime names of a class's methods. `build.rs` implements it
+/// for the bindings, with code it generates from the classes itself.
+pub trait Methods {
+    const METHODS: &'static [(&'static str, &'static str)];
+}
+
+include!(concat!(env!("OUT_DIR"), "/methods.rs"));
+
 use bindings::net::demo::{Game, Player};
 use patchit::Result;
 use patchit::prelude::*;

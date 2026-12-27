@@ -11,7 +11,7 @@ use patchit::JavaClass;
 use patchit::classfile::Hierarchy;
 use patchit::inject::TransformEnv;
 use patchit_mapped_example::bindings::net::demo::{Game, Player};
-use patchit_mapped_example::{GameMixin, PlayerMixin, mixins};
+use patchit_mapped_example::{GameMixin, Methods, PlayerMixin, mixins};
 
 #[test]
 fn names_are_runtime_names() {
@@ -31,6 +31,18 @@ fn names_are_runtime_names() {
         assert!(!text.contains(&n), "`{named}` left in {text}");
     }
     assert!(text.contains("Lb;"), "{text}");
+}
+
+#[test]
+fn build_script_generates_code_from_the_classes() {
+    let game = [
+        ("tick", "a"),
+        ("score", "a"),
+        ("attack", "a"),
+        ("create", "b"),
+    ];
+    assert_eq!(Game::METHODS, game);
+    assert_eq!(Player::METHODS, [("getHealth", "a"), ("getName", "b")]);
 }
 
 fn java_home() -> Option<PathBuf> {

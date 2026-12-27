@@ -25,11 +25,13 @@ pub(crate) struct ClassInfo {
     pub interfaces: Vec<String>,
     pub fields: Vec<Member>,
     pub methods: Vec<Member>,
+    /// The class file itself.
+    pub bytes: Vec<u8>,
 }
 
 impl ClassInfo {
-    pub fn parse(bytes: &[u8]) -> patchit_classfile::Result<Self> {
-        let cf = ClassFile::parse(bytes)?;
+    pub fn parse(bytes: Vec<u8>) -> patchit_classfile::Result<Self> {
+        let cf = ClassFile::parse(&bytes)?;
         let s = |j: patchit_classfile::JStr<'_>| j.to_str().into_owned();
         let members = |ms: &[patchit_classfile::raw::RawMember<'_>]| -> patchit_classfile::Result<Vec<Member>> {
             ms.iter()
@@ -42,7 +44,7 @@ impl ClassInfo {
                 })
                 .collect()
         };
-        Ok(ClassInfo {
+        let mut info = ClassInfo {
             name: s(cf.name()?),
             access: cf.access,
             super_name: cf.super_name()?.map(s),
@@ -52,7 +54,10 @@ impl ClassInfo {
                 .collect::<Result<_, _>>()?,
             fields: members(&cf.fields)?,
             methods: members(&cf.methods)?,
-        })
+            bytes: Vec::new(),
+        };
+        info.bytes = bytes;
+        Ok(info)
     }
 
     pub fn supers(&self) -> Vec<String> {
@@ -80,7 +85,7 @@ pub(crate) fn load(path: &Path, out: &mut BTreeMap<String, ClassInfo>) -> Result
                 } else if p.extension().is_some_and(|e| e == "class") {
                     let bytes = fs::read(&p)?;
                     let c =
-                        ClassInfo::parse(&bytes).map_err(|e| bad(e, &p.display().to_string()))?;
+                        ClassInfo::parse(bytes).map_err(|e| bad(e, &p.display().to_string()))?;
                     out.insert(c.name.clone(), c);
                 }
             }
@@ -103,7 +108,7 @@ pub(crate) fn load(path: &Path, out: &mut BTreeMap<String, ClassInfo>) -> Result
         }
         let mut bytes = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut bytes)?;
-        let c = ClassInfo::parse(&bytes).map_err(|e| bad(e, &name))?;
+        let c = ClassInfo::parse(bytes).map_err(|e| bad(e, &name))?;
         out.insert(c.name.clone(), c);
     }
     Ok(())

@@ -152,3 +152,101 @@ fn bindings_extend_the_nearest_bound_super_class() {
     assert_eq!(code.matches("extends = {").count(), 1, "{code}");
     assert!(code.contains("extends = { Top }"), "{code}");
 }
+
+#[test]
+fn classes_are_found_whether_bound_or_not() {
+    let b = Builder::new()
+        .classes_dir(classes())
+        .mappings(tiny(), "named", "official")
+        .allow("net.demo.Game")
+        .generate()
+        .unwrap();
+    let names = |p: &str| b.classes(p).map(|c| c.name()).collect::<Vec<_>>();
+    assert_eq!(names("net.demo.*"), ["net/demo/Game", "net/demo/Player"]);
+    assert_eq!(names("net/demo/P*"), ["net/demo/Player"]);
+    assert!(names("net.*").is_empty());
+
+    let game = b.class("net.demo.Game").unwrap();
+    assert_eq!(game.runtime_name(), "a");
+    assert_eq!(game.java_name(), "net.demo.Game");
+    assert_eq!((game.package(), game.simple_name()), ("net/demo", "Game"));
+    assert_eq!(game.rust_path(), Some("net::demo::Game"));
+    assert_eq!(game.super_name().unwrap(), "java/lang/Object");
+    assert!(game.super_class().is_none());
+
+    let attack = game.methods().find(|m| m.name() == "attack").unwrap();
+    assert_eq!(attack.runtime_name(), "a");
+    assert_eq!(attack.descriptor(), "(Lnet/demo/Player;)I");
+    assert_eq!(attack.runtime_descriptor(), "(Lb;)I");
+    assert_eq!(attack.parameters(), ["Lnet/demo/Player;"]);
+    assert_eq!(attack.return_type(), "I");
+    assert_eq!(attack.rust_name(), Some("attack"));
+    let new = game.methods().find(|m| m.is_constructor()).unwrap();
+    assert_eq!(new.rust_name(), Some("new"));
+    let hp = game.fields().find(|f| f.name() == "hp").unwrap();
+    assert_eq!((hp.runtime_name(), hp.descriptor().as_ref()), ("a", "I"));
+    assert_eq!(hp.rust_getter(), Some("hp"));
+    assert_eq!(hp.rust_setter(), Some("set_hp"));
+
+    // Not allowed: no binding, everything else is there.
+    let player = b.class_by_runtime_name("b").unwrap();
+    assert_eq!(player.name(), "net/demo/Player");
+    assert_eq!(player.rust_path(), None);
+    assert!(player.methods().all(|m| m.rust_name().is_none()));
+    assert!(player.fields().all(|f| f.rust_getter().is_none()));
+    let file = std::fs::read(classes().join("b.class")).unwrap();
+    assert_eq!(player.bytes(), file);
+    assert_eq!(player.parse().unwrap().methods.len(), 3);
+    let node = player.node().unwrap();
+    assert_eq!(node.methods.len(), 3);
+    assert_eq!(b.remapper().method("b", "a", "()I"), "getHealth");
+}
+
+#[test]
+fn rust_names_follow_the_generated_code() {
+    let b = Builder::new()
+        .classes_dir(classes())
+        .allow("**")
+        .generate()
+        .unwrap();
+    let code = b.to_string();
+    let a = b.class("a").unwrap();
+    // The default package is re-exported at the root.
+    assert_eq!(a.rust_path(), Some("a"));
+    for m in a.methods() {
+        let name = m.rust_name().unwrap();
+        assert!(code.contains(&format!("fn {name} {{")), "{name}: {code}");
+    }
+    let field = a.fields().find(|f| f.name() == "a").unwrap();
+    assert_eq!(field.rust_getter(), Some("a_field"));
+    assert_eq!(field.rust_setter(), Some("set_a_field"));
+}
+
+#[test]
+fn subtypes() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("subtypes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, class: ClassBuilder<'_>| {
+        let bytes = class.to_bytes(&Hierarchy::new()).unwrap();
+        std::fs::write(dir.join(format!("{name}.class")), bytes).unwrap();
+    };
+    write("Shape", ClassBuilder::new("p/Shape").interface_kind());
+    write("Base", ClassBuilder::new("p/Base").implements("p/Shape"));
+    write("Sub", ClassBuilder::new("p/Sub").super_class("p/Base"));
+    // Nothing is allowed: no bindings, but the classes are there.
+    let b = Builder::new().classes_dir(&dir).generate().unwrap();
+    assert!(b.is_empty());
+    let shapes: Vec<_> = b
+        .classes("**")
+        .filter(|c| c.is_subtype_of("p.Shape"))
+        .map(|c| c.name())
+        .collect();
+    assert_eq!(shapes, ["p/Base", "p/Sub"]);
+    let sub = b.class("p.Sub").unwrap();
+    assert!(!sub.is_subtype_of("p.Sub"));
+    assert!(sub.is_subtype_of("java.lang.Object"));
+    assert_eq!(sub.super_class().unwrap().name(), "p/Base");
+    let base = b.class("p.Base").unwrap();
+    assert_eq!(base.interfaces().collect::<Vec<_>>(), ["p/Shape"]);
+    assert!(b.class("p.Shape").unwrap().is_interface());
+}
