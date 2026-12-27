@@ -517,6 +517,36 @@ attributes while it compiles:
   signature does not tell apart, is a compile error. The selector gets the
   runtime descriptor, so `a(I)V` never also matches `a()I`.
 
+The build script can also generate code of its own from the same classes.
+`Bindings::classes(pattern)` searches everything in the jars, not only what
+`allow` picked, and `class(name)` finds one class:
+
+```rust
+// build.rs, with the `quote` and `proc-macro2` crates
+let bindings = Builder::new()/* ... */.write_to_out_dir("bindings.rs")?;
+
+let mut code = TokenStream::new();
+for class in bindings.classes("net.minecraft.world.entity.**") {
+    if !class.is_subtype_of("net.minecraft.world.entity.Entity") {
+        continue;
+    }
+    let Some(path) = class.rust_path() else { continue }; // no binding
+    let path: TokenStream = path.parse()?;
+    let name = class.name();
+    code.extend(quote! {
+        impl EntityName for mc::#path<'_> { const NAME: &'static str = #name; }
+    });
+}
+let out = PathBuf::from(std::env::var("OUT_DIR")?).join("entities.rs");
+std::fs::write(out, code.to_string())?;
+```
+
+A `Class` has its names in both namespaces, super types, methods and fields
+(with the names of their Rust functions, if bound), and the class file:
+`bytes()` as is, `parse()` as a `ClassFile`, `node()` as a `ClassNode` with
+instructions. Names inside the class file are runtime ones;
+`Bindings::remapper()` turns them into named ones.
+
 `crates/patchit-mapped-example` shows all of it on two obfuscated classes,
 with a `yarn` (Tiny) and a `mojmap` (ProGuard) feature, and runs the result
 in a JVM.

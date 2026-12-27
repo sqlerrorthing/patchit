@@ -20,6 +20,14 @@ pub(crate) struct RustLoc {
 }
 
 impl RustLoc {
+    /// The path from the module the bindings are included in.
+    fn path(&self) -> String {
+        if self.module == [ROOT_MODULE] {
+            return self.ident.clone();
+        }
+        self.path_from(&[])
+    }
+
     /// A path to this type from inside module `from`.
     fn path_from(&self, from: &[String]) -> String {
         if self.module == from {
@@ -33,6 +41,17 @@ impl RustLoc {
         s.push_str(&self.ident);
         s
     }
+}
+
+/// The Rust names a class and its members got in the bindings. Members are
+/// keyed by runtime name and descriptor; those without a binding are absent.
+#[derive(Debug)]
+pub(crate) struct RustNames {
+    pub path: String,
+    /// Name of the function (constructors included).
+    pub methods: HashMap<(String, String), String>,
+    /// Getter and setter.
+    pub fields: HashMap<(String, String), (String, String)>,
 }
 
 pub(crate) struct Ctx<'a> {
@@ -194,9 +213,14 @@ fn visible(m: &Member, private: bool) -> bool {
         && (private || !m.access.contains(A::PRIVATE))
 }
 
-/// The `java_class!` invocation of one class.
-pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
+/// The `java_class!` invocation of one class, and the names in it.
+pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> (String, RustNames) {
     let loc = &ctx.locs[&c.name];
+    let mut names = RustNames {
+        path: loc.path(),
+        methods: HashMap::new(),
+        fields: HashMap::new(),
+    };
     let from = &loc.module;
     let named_class = ctx.to_named.class(&c.name).into_owned();
     let mut type_map = BTreeMap::new();
@@ -245,6 +269,7 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
             "            fn {name} {{ sig = ({}) }},",
             args.join(", ")
         );
+        names.methods.insert((m.name.clone(), m.desc.clone()), name);
     }
 
     // Methods, grouped by Rust base name and staticness.
@@ -287,6 +312,7 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
                 m.name
             );
             members_table.push((named.clone(), m.desc.clone(), m.name.clone()));
+            names.methods.insert((m.name.clone(), m.desc.clone()), name);
         }
     }
 
@@ -310,10 +336,7 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
         let is_static = f.access.contains(A::STATIC);
         // Final fields get a setter too: JNI writes them (see
         // `#[mixin(mutable = ..)]` for making that safe).
-        let setter = {
-            let s = unique(format!("set_{}", getter), &mut used);
-            format!(", set = {s}")
-        };
+        let setter = unique(format!("set_{getter}"), &mut used);
         let final_note = if f.access.contains(A::FINAL) {
             if is_static {
                 " (static final: compiled code may keep the old value; \
@@ -332,11 +355,14 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
         );
         let _ = writeln!(
             fields,
-            "            {}{getter} {{ sig = {ty}, name = {:?}, get = {getter}{setter} }},",
+            "            {}{getter} {{ sig = {ty}, name = {:?}, get = {getter}, set = {setter} }},",
             if is_static { "static " } else { "" },
             f.name
         );
         members_table.push((named, f.desc.clone(), f.name.clone()));
+        names
+            .fields
+            .insert((f.name.clone(), f.desc.clone()), (getter, setter));
     }
 
     // Super types that have bindings, transitively.
@@ -416,7 +442,7 @@ pub(crate) fn class(c: &ClassInfo, ctx: &Ctx<'_>) -> String {
         let _ = write!(out, "        fields {{\n{fields}        }},\n");
     }
     out.push_str("    }\n");
-    out
+    (out, names)
 }
 
 /// Nests per-class code into `pub mod` blocks.
