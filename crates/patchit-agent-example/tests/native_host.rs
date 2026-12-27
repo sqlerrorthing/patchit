@@ -91,6 +91,6 @@ fn native_host() {
     let r = unsafe { init_vm(std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut()) };
     assert_ne!(r, 0);
 
-    // The JVM keeps natives of the library: never unload it.
+    // The JVM keeps natives of the library: not unloaded without `unhook`.
     std::mem::forget(lib);
 }

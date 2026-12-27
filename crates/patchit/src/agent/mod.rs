@@ -47,6 +47,12 @@
 //! method that passes objects) calls [`init`] with a closure instead. The
 //! agent then works as if attached.
 //!
+//! # Taking it out again
+//!
+//! [`unhook`] gives every class its own code back, waits until no thread
+//! needs the library, and lets go of the JVM. Then the library can be
+//! unloaded, and a new build of it loaded into the same JVM.
+//!
 //! # What the agent does
 //!
 //! * **Classes loaded after the agent** are patched in `ClassFileLoadHook`
@@ -128,23 +134,29 @@
 
 mod dump;
 mod hierarchy;
+mod leftover;
 mod library;
 pub(crate) mod sys;
+mod unhook;
 
 pub use dump::{ClassDump, DumpKind};
 pub use library::{Init, init};
+#[cfg(windows)]
+pub use unhook::unload;
+pub use unhook::{UNHOOK_TIMEOUT, Unhooked, unhook, unhook_timeout};
 
 #[doc(hidden)]
 pub mod __library {
     pub use super::library::{init_env, init_vm};
+    pub use super::unhook::unhook_c;
 }
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_uchar, c_void};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use jni::objects::{Global, JClass, JClassLoader, JObject, JString, JThrowable, JValue, Weak};
 use jni::refs::Reference;
@@ -316,6 +328,8 @@ impl AgentBuilder {
     /// `f` runs on the thread that loads the class, before the JVM gets the
     /// new bytes, so the class waits for it; it must not use the class. If
     /// it panics, the panic is logged and the class is patched all the same.
+    /// [`unhook`] waits for it, so it must not call that; it is dropped
+    /// before `unhook` returns.
     pub fn on_class_dump<F>(&mut self, f: F) -> &mut Self
     where
         F: Fn(&ClassDump) + Send + Sync + 'static,
@@ -382,18 +396,60 @@ struct Pending {
     natives: Vec<NativeMethod>,
 }
 
+/// A class patched when it was defined.
+struct Defined {
+    name: String,
+    loader: Option<Weak<JObject<'static>>>,
+    /// The patched class file: it has members that the class keeps for good.
+    patched: Vec<u8>,
+    /// Set by [`unhook`]: the class has its own code again.
+    restored: bool,
+    extras: Vec<leftover::Extra>,
+}
+
+impl Defined {
+    fn is(&self, env: &Env<'_>, name: &str, loader: &JObject<'_>) -> bool {
+        self.name == name
+            && match &self.loader {
+                None => loader.is_null(),
+                Some(w) => !loader.is_null() && env.is_same_object(w, loader).unwrap_or(false),
+            }
+    }
+}
+
+/// Natives bound to the library's functions.
+struct Bound {
+    class: Weak<JClass<'static>>,
+    natives: Vec<NativeMethod>,
+}
+
 struct Agent {
+    vm: jni::JavaVM,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    mode: LoadMode,
     jvmti: Jvmti,
     mixins: Mixins,
     transforms: HashMap<String, Vec<RawTransform>>,
     dumps: Dumps,
-    /// Classes patched when they were defined: (name, loader).
-    defined: Mutex<Vec<(String, Option<Weak<JObject<'static>>>)>>,
+    defined: Mutex<Vec<Defined>>,
+    /// Classes patched when they were already loaded.
+    changed: Mutex<Vec<Weak<JClass<'static>>>>,
     pending: Mutex<Vec<Pending>>,
+    bound: Mutex<Vec<Bound>>,
+    /// Set once [`unhook`] starts: classes get their own code from then on.
+    removing: AtomicBool,
+    /// Set when the JVMTI events are turned off.
+    detached: AtomicBool,
+    /// Number of classes [`unhook`] restored.
+    restored: AtomicUsize,
+    /// Threads patching a class right now.
+    patching: AtomicUsize,
     /// Runtime classes already defined in the bootstrap loader.
     runtime: Mutex<HashSet<String>>,
     /// Retransformations per class, for bridge names.
     bridges: Mutex<HashMap<String, usize>>,
+    /// See [`leftover::bridges`].
+    bridges_before: OnceLock<usize>,
     patched: AtomicUsize,
     /// Targets the JVM has loaded.
     seen: Mutex<HashSet<String>>,
@@ -412,6 +468,16 @@ pub struct Failure {
     pub reason: String,
 }
 
+impl Failure {
+    fn new(class: &str, patch: Option<&str>, reason: impl fmt::Display) -> Self {
+        Failure {
+            class: class.to_owned(),
+            patch: patch.map(str::to_owned),
+            reason: reason.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.patch {
@@ -425,20 +491,56 @@ impl fmt::Display for Failure {
     }
 }
 
-static AGENT: OnceLock<Agent> = OnceLock::new();
+static AGENT: RwLock<Option<Arc<Agent>>> = RwLock::new(None);
+
+/// The running agent.
+fn running() -> Option<Arc<Agent>> {
+    AGENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_running(agent: Option<Arc<Agent>>) {
+    let old = std::mem::replace(
+        &mut *AGENT.write().unwrap_or_else(|e| e.into_inner()),
+        agent,
+    );
+    // Outside the lock: this can delete JNI references.
+    drop(old);
+}
+
+/// Counts something while it is alive.
+pub(crate) struct Counted(&'static AtomicUsize);
+
+/// JVMTI callbacks running in this library.
+static CALLBACKS: AtomicUsize = AtomicUsize::new(0);
+
+/// First thing in every JVMTI callback, so that [`unhook`] can wait for it.
+pub(crate) fn callback() -> Counted {
+    CALLBACKS.fetch_add(1, Ordering::SeqCst);
+    Counted(&CALLBACKS)
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 impl Agent {
+    /// An error once [`unhook`] has started.
+    fn usable(self: Arc<Self>) -> Result<Arc<Self>> {
+        if self.removing.load(Ordering::SeqCst) {
+            return Err(Error::msg("the patches are being removed (unhook)"));
+        }
+        Ok(self)
+    }
+
     fn is_target(&self, name: &str) -> bool {
         self.mixins.transformer().is_target(name) || self.transforms.contains_key(name)
     }
 
     /// Logs a failure and keeps it for [`failures`], once.
     fn failed(&self, class: &str, patch: Option<&str>, reason: impl fmt::Display) -> Failure {
-        let failure = Failure {
-            class: class.to_owned(),
-            patch: patch.map(str::to_owned),
-            reason: reason.to_string(),
-        };
+        let failure = Failure::new(class, patch, reason);
         tracing::error!("{failure}");
         let mut all = self.failures.lock().unwrap();
         if !all.contains(&failure) {
@@ -470,8 +572,8 @@ impl Agent {
         }
         // The system class loader, and those of the patched classes.
         let mut loaders = vec![JObject::null()];
-        for (_, l) in self.defined.lock().unwrap().iter() {
-            let Some(l) = l else { continue };
+        for d in self.defined.lock().unwrap().iter() {
+            let Some(l) = &d.loader else { continue };
             let l = env.new_local_ref(l)?;
             let mut known = l.is_null();
             for k in &loaders {
@@ -499,24 +601,66 @@ impl Agent {
 
     fn was_defined(&self, env: &Env<'_>, name: &str, loader: &JObject<'_>) -> bool {
         let defined = self.defined.lock().unwrap();
-        defined.iter().any(|(n, l)| {
-            n == name
-                && match l {
-                    None => loader.is_null(),
-                    Some(w) => !loader.is_null() && env.is_same_object(w, loader).unwrap_or(false),
-                }
-        })
+        defined.iter().any(|d| d.is(env, name, loader))
     }
 
-    /// Transforms one class in `ClassFileLoadHook`.
+    /// The new bytes of a class in `ClassFileLoadHook`, if any.
+    /// `redefining` is null for a class being defined.
     fn on_class<'local>(
         &self,
         env: &mut Env<'local>,
-        redefined: bool,
+        redefining: jclass,
         loader: &JObject<'local>,
         name: &str,
         bytes: &[u8],
     ) -> Result<Option<Vec<u8>>> {
+        self.patching.fetch_add(1, Ordering::SeqCst);
+        let removing = self.removing.load(Ordering::SeqCst);
+        let r = if removing {
+            Ok(None)
+        } else {
+            self.patch_class(env, redefining, loader, name, bytes, true)
+        };
+        self.patching.fetch_sub(1, Ordering::SeqCst);
+        let out = r?;
+        if redefining.is_null() {
+            return Ok(out);
+        }
+        // Members that earlier patches added to the loaded class stay.
+        let mut extras = leftover::read(env, &self.jvmti, redefining, loader, name)?;
+        let mut patched = None;
+        if removing {
+            let mut defined = self.defined.lock().unwrap();
+            if let Some(d) = defined.iter_mut().find(|d| d.is(env, name, loader)) {
+                d.extras = leftover::diff(bytes, &d.patched)?;
+                extras.retain(|e| !d.extras.iter().any(|x| x.same(e)));
+                extras.extend(d.extras.iter().cloned());
+                patched = Some(d.patched.clone());
+            }
+        }
+        if extras.is_empty() {
+            return Ok(out);
+        }
+        let order = self
+            .jvmti
+            .class_fields(redefining)
+            .map_err(|e| Error::msg(format!("GetClassFields: {e}")))?;
+        let bytes = out.as_deref().unwrap_or(bytes);
+        leftover::keep(bytes, &extras, patched.as_deref(), &order).map(Some)
+    }
+
+    /// Applies the patches to one class. `report`: tell about patches that
+    /// fail.
+    fn patch_class<'local>(
+        &self,
+        env: &mut Env<'local>,
+        redefining: jclass,
+        loader: &JObject<'local>,
+        name: &str,
+        bytes: &[u8],
+        report: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let redefined = !redefining.is_null();
         // A class we patched at definition keeps that shape.
         let again = redefined && self.was_defined(env, name, loader);
         let define = !redefined || again;
@@ -525,8 +669,16 @@ impl Agent {
         let suffix = if define {
             String::new()
         } else {
+            // Numbers used before stay taken.
+            let used = match self.bridges_before.get() {
+                Some(n) => *n,
+                None => {
+                    let n = leftover::bridges(env)?;
+                    *self.bridges_before.get_or_init(|| n)
+                }
+            };
             let mut b = self.bridges.lock().unwrap();
-            let n = b.entry(name.to_owned()).or_insert(0);
+            let n = b.entry(name.to_owned()).or_insert(used);
             *n += 1;
             match *n {
                 1 => DEFAULT_BRIDGE_SUFFIX.to_owned(),
@@ -561,7 +713,10 @@ impl Agent {
             let failures: Vec<Failure> = r
                 .failed
                 .iter()
-                .map(|f| self.failed(name, Some(&f.patch), &f.error))
+                .map(|f| match report {
+                    true => self.failed(name, Some(&f.patch), &f.error),
+                    false => Failure::new(name, Some(&f.patch), &f.error),
+                })
                 .collect();
             let out = r.output;
             let mut class = Ok(out.as_ref().map(|o| o.class.clone()));
@@ -573,11 +728,7 @@ impl Agent {
         if self.dumps.enabled() {
             let mut failures = failures;
             if let Err(e) = &class {
-                failures.push(Failure {
-                    class: name.to_owned(),
-                    patch: None,
-                    reason: e.to_string(),
-                });
+                failures.push(Failure::new(name, None, e));
             }
             let loader = describe_loader(env, loader);
             self.dumps.emit(ClassDump::new(
@@ -618,13 +769,16 @@ impl Agent {
                 // Safety: `loader` is a class loader (or null).
                 let jl = unsafe { JClassLoader::from_raw(env, loader.as_raw()) };
                 for extra in &out.extra_classes {
-                    let c = env.define_class(
-                        Some(JNIString::from(extra.name.as_str())),
-                        &jl,
-                        &extra.bytes,
-                    )?;
-                    self.mixins
-                        .register_natives(env, &extra.name, &c, &out.natives)?;
+                    let extra_name = JNIString::from(extra.name.as_str());
+                    let c = match env.define_class(Some(&extra_name), &jl, &extra.bytes) {
+                        Ok(c) => c,
+                        // A bridge of another library: take the next name.
+                        Err(_) if !define && self.is_loaded(&extra.name, env, loader) => {
+                            return self.patch_class(env, redefining, loader, name, bytes, false);
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
+                    self.bind(env, &extra.name, &c, &out.natives)?;
                 }
                 let _ = jl.into_raw();
             }
@@ -681,6 +835,20 @@ impl Agent {
                 );
             }
             if !out.skipped_fields.is_empty() {
+                // A field with the name of a unique one, left by an agent
+                // that was unhooked: nothing sets it to the default.
+                let left = leftover::read(env, &self.jvmti, redefining, loader, name)?;
+                for e in left.iter().filter(|e| e.field) {
+                    if out
+                        .skipped_fields
+                        .contains(&format!("{}:{}", e.name, e.desc))
+                    {
+                        // Safety: a class reference from the JVM.
+                        let class = unsafe { JClass::from_raw(env, redefining) };
+                        crate::unique::ignore_field(env, &class, &e.name, &e.desc)?;
+                        let _ = class.into_raw();
+                    }
+                }
                 tracing::debug!(
                     "{name}: unique field(s) {} kept in a side table (the class was already loaded)",
                     out.skipped_fields.join(", ")
@@ -701,10 +869,67 @@ impl Agent {
             } else {
                 Some(env.new_weak_ref(loader)?)
             };
-            self.defined.lock().unwrap().push((name.to_owned(), loader));
+            self.defined.lock().unwrap().push(Defined {
+                name: name.to_owned(),
+                loader,
+                patched: class.clone(),
+                restored: false,
+                extras: Vec::new(),
+            });
+        } else if !again {
+            // Safety: a class reference from the JVM.
+            let class = unsafe { JClass::from_raw(env, redefining) };
+            self.changed.lock().unwrap().push(env.new_weak_ref(&class)?);
+            let _ = class.into_raw();
         }
         self.patched.fetch_add(1, Ordering::Relaxed);
         Ok(Some(class))
+    }
+
+    fn is_loaded(&self, name: &str, env: &mut Env<'_>, loader: &JObject<'_>) -> bool {
+        let sig = format!("L{name};");
+        env.with_local_frame(16, |env| -> Result<bool> {
+            let all = self.jvmti.loaded_classes().unwrap_or_default();
+            for c in all {
+                if self.jvmti.class_signature(c).is_ok_and(|s| s == sig) {
+                    let l = self
+                        .jvmti
+                        .class_loader(c)
+                        .map_err(|e| Error::msg(format!("GetClassLoader: {e}")))?;
+                    // Safety: a local reference from JVMTI.
+                    let l = unsafe { JObject::from_raw(env, l) };
+                    if env.is_same_object(&l, loader)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Binds the natives of `class` to their handlers and remembers it.
+    fn bind(
+        &self,
+        env: &mut Env<'_>,
+        name: &str,
+        class: &JClass<'_>,
+        natives: &[NativeMethod],
+    ) -> Result<()> {
+        let natives: Vec<_> = natives
+            .iter()
+            .filter(|n| n.class == name)
+            .cloned()
+            .collect();
+        if natives.is_empty() {
+            return Ok(());
+        }
+        // First, so that natives bound in part are known too.
+        self.bound.lock().unwrap().push(Bound {
+            class: env.new_weak_ref(class)?,
+            natives: natives.clone(),
+        });
+        self.mixins.register_natives(env, name, class, &natives)
     }
 
     /// Binds the natives of a class patched on load.
@@ -745,9 +970,7 @@ impl Agent {
                 let p = candidates.remove(i);
                 // Safety: a class reference from JVMTI.
                 let class = unsafe { JClass::from_raw(env, klass) };
-                let r = self
-                    .mixins
-                    .register_natives(env, &p.class, &class, &p.natives);
+                let r = self.bind(env, &p.class, &class, &p.natives);
                 let _ = class.into_raw();
                 match r {
                     Ok(()) => tracing::debug!("bound {} native(s) of {name}", p.natives.len()),
@@ -951,7 +1174,8 @@ unsafe extern "system" fn class_file_load_hook(
     new_class_data_len: *mut jint,
     new_class_data: *mut *mut c_uchar,
 ) {
-    let Some(agent) = AGENT.get() else { return };
+    let _running = callback();
+    let Some(agent) = running() else { return };
     if class_data.is_null() || class_data_len <= 0 {
         return;
     }
@@ -981,12 +1205,11 @@ unsafe extern "system" fn class_file_load_hook(
         tracing::debug!("{name} loaded before VMInit, patched later");
         return;
     }
-    let redefined = !class_being_redefined.is_null();
     let out = unsafe {
         try_env(jni, |env| {
             // Safety: a local reference (or null) from the JVM.
             let loader = JObject::from_raw(env, loader);
-            agent.on_class(env, redefined, &loader, &name, bytes)
+            agent.on_class(env, class_being_redefined, &loader, &name, bytes)
         })
     };
     let out = match out {
@@ -1015,7 +1238,8 @@ unsafe extern "system" fn class_prepare(
     _thread: jobject,
     klass: jclass,
 ) {
-    let Some(agent) = AGENT.get() else { return };
+    let _running = callback();
+    let Some(agent) = running() else { return };
     if agent.pending.lock().map(|p| p.is_empty()).unwrap_or(true) {
         return;
     }
@@ -1027,7 +1251,8 @@ unsafe extern "system" fn vm_init(
     jni: *mut jni::sys::JNIEnv,
     _thread: jobject,
 ) {
-    let Some(agent) = AGENT.get() else { return };
+    let _running = callback();
+    let Some(agent) = running() else { return };
     let n = unsafe {
         with_env(jni, "retransforming loaded classes", |env| {
             agent.retransform_loaded(env)
@@ -1039,7 +1264,8 @@ unsafe extern "system" fn vm_init(
 }
 
 unsafe extern "system" fn vm_death(_jvmti: *mut jvmtiEnv, jni: *mut jni::sys::JNIEnv) {
-    let Some(agent) = AGENT.get() else { return };
+    let _running = callback();
+    let Some(agent) = running() else { return };
     unsafe { with_env(jni, "checking the targets", |env| agent.on_death(env)) };
 }
 
@@ -1065,7 +1291,7 @@ fn start(
     mode: LoadMode,
     context: *mut c_void,
     setup: impl FnOnce(&mut AgentBuilder) -> Result<()>,
-) -> Result<&'static Agent> {
+) -> Result<Arc<Agent>> {
     let mut b = AgentBuilder::with(options, mode, context);
     setup(&mut b)?;
     // Safety: the caller's `vm`.
@@ -1077,7 +1303,7 @@ fn start(
 /// # Safety
 ///
 /// `vm` is a live JVM.
-unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'static Agent> {
+unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<Arc<Agent>> {
     let mode = b.mode;
     // Safety: the JVM passed `vm`.
     let jvmti = unsafe { Jvmti::from_vm(vm) }
@@ -1113,23 +1339,37 @@ unsafe fn start_with(vm: *mut jni::sys::JavaVM, b: AgentBuilder) -> Result<&'sta
         dumps,
         ..
     } = b;
-    let agent = Agent {
+    let agent = Arc::new(Agent {
+        // Safety: the caller's `vm`.
+        vm: unsafe { jni::JavaVM::from_raw(vm) },
+        mode,
         jvmti,
         mixins,
         transforms,
         dumps,
         defined: Mutex::new(Vec::new()),
+        changed: Mutex::new(Vec::new()),
         pending: Mutex::new(Vec::new()),
+        bound: Mutex::new(Vec::new()),
+        removing: AtomicBool::new(false),
+        detached: AtomicBool::new(false),
+        restored: AtomicUsize::new(0),
+        patching: AtomicUsize::new(0),
         runtime: Mutex::new(HashSet::new()),
         bridges: Mutex::new(HashMap::new()),
+        bridges_before: OnceLock::new(),
         patched: AtomicUsize::new(0),
         seen: Mutex::new(HashSet::new()),
         failures: Mutex::new(Vec::new()),
-    };
-    if AGENT.set(agent).is_err() {
-        return Err(Error::msg("the agent is already running"));
+    });
+    {
+        let mut current = AGENT.write().unwrap_or_else(|e| e.into_inner());
+        if current.is_some() {
+            return Err(Error::msg("the agent is already running"));
+        }
+        *current = Some(agent.clone());
     }
-    let agent = AGENT.get().unwrap();
+    crate::unique::set_attached(true);
 
     let mut cb = EventCallbacks::default();
     cb.class_file_load_hook(class_file_load_hook)
@@ -1222,14 +1462,14 @@ pub unsafe fn on_attach(
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let agent = {
             let _g = library::START.lock().unwrap_or_else(|e| e.into_inner());
-            match AGENT.get() {
-                Some(a) => a,
+            match running() {
+                Some(a) => a.usable()?,
                 None => start(vm, options, LoadMode::Attach, std::ptr::null_mut(), setup)?,
             }
         };
         // Safety: `vm` is the JVM's.
         let jvm = unsafe { jni::JavaVM::from_raw(vm.cast()) };
-        let n = jvm.attach_current_thread(|env| agent.retransform_loaded(env))?;
+        let n = jvm.attach_current_thread_for_scope(|env| agent.retransform_loaded(env))?;
         tracing::debug!("retransformed {n} loaded class(es)");
         Ok(())
     }));
@@ -1249,7 +1489,7 @@ pub unsafe fn on_attach(
 /// Number of classes the agent has patched (each load or retransformation
 /// counts), or `None` if no agent runs in this process.
 pub fn patched_count() -> Option<usize> {
-    AGENT.get().map(|a| a.patched.load(Ordering::Relaxed))
+    running().map(|a| a.patched.load(Ordering::Relaxed))
 }
 
 /// The patches that could not be applied so far, each with its class and
@@ -1263,8 +1503,7 @@ pub fn patched_count() -> Option<usize> {
 /// }
 /// ```
 pub fn failures() -> Vec<Failure> {
-    AGENT
-        .get()
+    running()
         .map(|a| a.failures.lock().unwrap().clone())
         .unwrap_or_default()
 }
@@ -1279,17 +1518,17 @@ pub fn failures() -> Vec<Failure> {
 /// }
 /// ```
 ///
-/// Empty if no agent runs, or if [`AgentBuilder::keep_class_dumps`] was not
-/// called when it was set up.
+/// Empty if no agent runs (also after [`unhook`]: ask before it), or if
+/// [`AgentBuilder::keep_class_dumps`] was not called when it was set up.
 pub fn class_dumps() -> Vec<Arc<ClassDump>> {
-    AGENT.get().map(|a| a.dumps.kept()).unwrap_or_default()
+    running().map(|a| a.dumps.kept()).unwrap_or_default()
 }
 
 /// Internal names of target classes that the JVM has not loaded so far,
 /// sorted. They are patched when they load; one that should be there by
 /// now is probably misspelled. Empty if no agent runs.
 pub fn unloaded_targets() -> Vec<String> {
-    AGENT.get().map(Agent::unloaded).unwrap_or_default()
+    running().map(|a| a.unloaded()).unwrap_or_default()
 }
 
 /// Declares the JVMTI entry points (`Agent_OnLoad`, `Agent_OnAttach`) of
